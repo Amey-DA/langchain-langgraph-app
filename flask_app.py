@@ -122,6 +122,15 @@ def result_tables(result):
     if result.get("error"):
         return []
 
+    # Use the titles and completed DataFrames supplied by the graph.
+    final_tables = result.get("final_tables") or []
+
+    if final_tables:
+        return [
+            make_table(table["title"], table["df"])
+            for table in final_tables
+        ]
+
     analysis_df = result.get("analysis_result")
     processed_df = result.get("python_result")
     sql_df = result.get("sql_result")
@@ -158,7 +167,15 @@ def result_tables(result):
             make_table("Full breakdown", sql_df),
         ]
 
-    return [make_table("Results", final_df)]
+    # Use the title generated for this question by the existing planner call.
+    requested_tables = result.get("requested_tables") or []
+    title = requested_tables[0].get("title") if len(requested_tables) == 1 else None
+
+    # Older results may have no planner title. Use the question as a fallback.
+    if not title:
+        title = result.get("question") or "Query result"
+
+    return [make_table(title, final_df)]
 
 
 def get_owned_table(table_id):

@@ -22,7 +22,8 @@ class AgentState(TypedDict):
     analysis_attempts: int
 
     # Descriptions of the final tables requested for this question.
-    requested_tables: list[dict]
+    requested_tables: list[dict]  # What the planner wants to display.
+    final_tables: list[dict]      # Completed tables, each with a title and DataFrame.
 
     # Final response
     final_response: str

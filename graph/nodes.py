@@ -53,38 +53,80 @@ def validate_python(code: str) -> None:
 # Tell the existing planner how to describe the tables the user wants.
 # This applies across entities, measures, filters, and ranking questions.
 OUTPUT_PLAN_INSTRUCTIONS = """
-Keep the existing SQL and planning fields in your JSON response.
-Add a field named requested_tables. Its value must be a list.
+Keep the existing SQL and planning fields. Add requested_tables to the
+same JSON object. Its value must be a list with one entry per final table.
 
-Each item describes one final table the user wants to see:
-- title: a short, plain-language title for the table.
-- description: what one row represents and which values it should show.
-  Include any relevant filters. For percentages, identify the comparison
-  group. For rankings, identify the measure and ranking scope.
+Each entry has these fields:
+- title: a short heading that describes the finished table. For a ranked
+  shortlist, include the direction, requested count, entity, and the
+  measure as the user understands it. For example: "Top 5 retailers by
+  share of total revenue" or "Bottom 3 products by units sold".
+- description: what one row represents and which values it contains.
+  Include relevant filters, units, and the denominator for percentages.
+  Describe the finished table in business terms.
 - ranking: null for an unranked table. For a ranked table, use an object
   with direction ("top" or "bottom"), metric (the measure used to rank),
-  and limit (the requested number of rows, or null if unspecified).
+  and limit (the requested number of results, or null if unspecified).
+  For rankings within groups, specify the group in the description.
 
-Decide the number of tables from the user's requested outputs:
-- Keep measures together when they describe the same rows and can be
-  read naturally side by side.
-- Use separate tables when the user requests independently useful
-  views, such as a complete breakdown and its shortlist, or summaries
-  with different row groupings.
-- A calculation on all records does not by itself mean the user wants
-  all records displayed. Include intermediate data only when the user
-  also asks to see it.
-- Apply these rules to any entity, measure, time period, or grouping.
-  Do not infer extra tables just because the question contains "and".
-- If the user specifies an order for the outputs, follow it. Otherwise
-  place the table that most directly answers the question first.
+Choose the tables by identifying what the user wants to inspect:
 
-When planning SQL, preserve the data needed for every requested table.
-Apply the user's filters. Apply a ranking limit only where it preserves
-all requested outputs and any data needed for percentage denominators.
+1. A full breakdown and a shortlist are two outputs.
+   When the user asks to calculate or show a measure for every member of
+   a group, then separately asks to identify the top or bottom members,
+   create TWO entries. The first describes the complete breakdown and
+   retains every member in scope. The second describes the ranked
+   shortlist and carries the requested limit. Both show the requested
+   measure. The shortlist keeps the values calculated for the full group.
 
-Return requested_tables inside the same JSON object as the existing
-fields. Return JSON only.
+2. An explicit display limit determines the final table.
+   When the user says "show only the top N" or "show only the bottom N",
+   create exactly one requested_tables entry for that ranked shortlist.
+   Its ranking must contain direction, metric, and limit. Its title must
+   name the direction, count, entity, and displayed measure.
+
+   Describe what a user will see after SQL and Pandas finish. For example,
+   if SQL retrieves every retailer so Pandas can calculate percentages,
+   but the user asks to see only five, the table description should say
+   "One row per selected retailer, with rank, revenue, and share of total
+   revenue across all retailers in scope."
+
+   Before returning the JSON, check that the title, description, and
+   ranking all describe the same displayed rows. A description that
+   promises a top-N selection must have matching ranking metadata.
+
+3. Measures at the same level belong together.
+   If the user requests several measures for the same entities, put them
+   in one table. If the user requests separate summaries at different
+   levels, such as one by month and another by product line, give each
+   summary its own entry. A breakdown by month AND product line together
+   is one table with one row per month and product-line combination.
+
+Examples:
+- "For every retailer, calculate its percentage contribution to total
+  revenue, then identify the top 5 contributors."
+  TWO entries: every retailer with revenue and share of total revenue;
+  the top 5 retailers with rank, revenue, and the same share.
+- "Which 5 retailers contribute the most to total revenue, and what
+  percentage does each contribute?"
+  ONE entry: the top 5 retailers with rank, revenue, and share of total
+  revenue across all retailers in scope.
+- "Calculate every product's share of units sold, but show only the
+  bottom 3."
+  ONE entry: the bottom 3 products with their shares.
+- "Show revenue and units sold for each product."
+  ONE entry: one row per product with both measures.
+
+Follow any display order the user requests. Otherwise use the order in
+which the user asks for the outputs.
+
+Plan SQL so the returned data supports every entry. Apply the requested
+filters and preserve the records needed for each calculation. For a
+full breakdown plus a shortlist, keep the complete breakdown available.
+For a shortlist-only percentage question, compute the denominator over
+the intended group before limiting the result.
+
+Return valid JSON only.
 """
 
 def generate_sql_plan(
@@ -99,11 +141,13 @@ def generate_sql_plan(
     system_prompt = f"""
 You plan analytics requests for the GoSales SQL Server database.
 
-Return one valid JSON object with exactly these three fields:
+Return one valid JSON object with exactly these four fields:
 
 - request_mode: either "full_results" or "analysis"
 - analysis_required: a JSON boolean, true or false
 - sql_query: a string containing the SQL or an unsupported-data reason
+- requested_tables: a list describing the final tables to display,
+  following the output planning instructions below
 
 Return only JSON. Do not use Markdown fences or explanatory prose.
 
@@ -112,16 +156,24 @@ REQUEST PLANNING
 1. Use request_mode="full_results" and analysis_required=false for:
    - Listing records.
    - Showing grouped totals, such as revenue by product line.
-   - A straightforward top N by one measure, such as the top 5 retailers
-     by revenue. Use TOP and ORDER BY in SQL for this case.
+   - A straightforward top N by one measure, such as the top 5 retailers by revenue. Use TOP and ORDER BY in SQL for this case.
+   - A single ranked table with percentage contribution can also use this path when SQL can compute the full denominator before limiting the rows.
 
 2. Use request_mode="analysis" and analysis_required=false for a scalar
    answer SQL can provide directly, such as total sales quantity or a count.
 
-3. Use request_mode="analysis" and analysis_required=true when Pandas
-   needs to calculate something from the retrieved rows. Examples include
-   percentage contribution, growth, trends, outliers, comparisons between
-   groups, and ranking within each group.
+3. Choose the execution path based on the requested output.
+
+   For a single top-N or bottom-N table with a share of an overall total,
+   prefer request_mode="full_results" and analysis_required=false when
+   SQL can calculate the result. Aggregate all eligible entities, compute
+   the denominator across that full group, assign ranks, and only then
+   select the requested N rows.
+
+   Use request_mode="analysis" and analysis_required=true when additional
+   Pandas processing is needed. This includes a request for both a full
+   calculated breakdown and a separate ranked shortlist. For that case,
+   return the full eligible breakdown from SQL.
 
 4. When analysis_required=true, return all eligible rows at the grain the
    question needs, with the measures Pandas will use. Apply the user's
@@ -139,6 +191,20 @@ SQL RULES
 - Use only the tables, columns, and relationships in the supplied schema.
 - Copy column names exactly. Never invent columns or use SQL comments.
 - Use the business definitions below to calculate measures.
+- When SQL returns a final ranked list, include an explicit rank column.
+  For an exact top or bottom N, aggregate the requested measure first,
+  then use ROW_NUMBER() to assign ranks. Order by the measure descending
+  for top N or ascending for bottom N. Use the entity's unique key as a
+  stable tie-breaker, and return the final list in rank order.
+- When grouping named entities, use their unique key and display name
+  when both are available. Two retailers can share a display name.
+- If the user requests tied ranks or rankings within groups, use the
+  requested tie behavior or group scope.
+- If SQL calculates a share of total, calculate the denominator across
+  all eligible entities after applying the user's filters and before
+  selecting the shortlist.
+- When Pandas will produce the ranking, return all eligible entities
+  and measures it needs. Pandas will add the rank and select the shortlist.
 
 GOSALES BUSINESS RULES
 
@@ -208,11 +274,15 @@ If a previous attempt failed, use the supplied error to correct the plan.
 
     plan = json.loads(response.content)
 
-    # Read the table descriptions produced by this planner call.
-    requested_tables = plan.get("requested_tables", [])
+    # Check the response type before reading fields with .get().
+    if not isinstance(plan, dict):
+        raise ValueError("Return a JSON object containing the SQL plan.")
 
+    # A missing field should trigger the existing retry instead of
+    # silently passing an empty table plan to the next node.
+    requested_tables = plan.get("requested_tables")
     if not isinstance(requested_tables, list):
-        raise ValueError("requested_tables must be a list.")
+        raise ValueError("requested_tables must be a JSON list.")
 
     print("[REQUESTED TABLES]", json.dumps(requested_tables, indent=2))
 
@@ -399,7 +469,8 @@ def generate_python_code(
     question: str,
     df: pd.DataFrame,
     request_mode: str,
-    previous_error: str | None = None
+    previous_error: str | None = None,
+    requested_tables: list[dict] | None = None,
 ) -> str:
     """
     Generate Pandas code based on the user's question
@@ -481,6 +552,34 @@ PREVIOUS EXECUTION ERROR:
 If an error is shown, fix that specific problem.
 
 """
+
+    if requested_tables and len(requested_tables) > 1:
+        system_prompt += (
+            "\n\nMULTIPLE FINAL TABLES\n"
+            "For this request, the following output rules override the earlier "
+            "single-DataFrame rule. Assign a Python list of DataFrames to result. "
+            "Return exactly one DataFrame per plan entry, in the same order. "
+            "Each table must include the labels and measures requested for it. "
+            "For a ranking, include an explicit rank column and the ranked values. "
+            "When a shortlist comes from a full breakdown, calculate the measures "
+            "and ranks once on the full breakdown, then select the requested rows. "
+            "Keep the same percentages in both tables. A flag column alone does "
+            "not produce a separate shortlist. For other kinds of tables, use "
+            "the grouping and measures specified in each plan entry.\n\n"
+            "Requested tables:\n"
+            + json.dumps(requested_tables, ensure_ascii=False, indent=2)
+        )
+
+    elif requested_tables and requested_tables[0].get("ranking"):
+        system_prompt += (
+            "\n\nSINGLE RANKED TABLE\n"
+            "Return one DataFrame assigned to result. Follow the requested "
+            "ranking direction, metric, scope, and limit. Include an explicit "
+            "rank column. For a percentage, preserve the requested denominator "
+            "before selecting the ranked rows.\n\n"
+            "Requested table:\n"
+            + json.dumps(requested_tables[0], ensure_ascii=False, indent=2)
+        )
 
     response = invoke_tracked("pandas", llm, [
         SystemMessage(content=system_prompt),
@@ -644,7 +743,12 @@ def python_node(state: dict) -> dict:
         if df is None:
             raise ValueError("No SQL result available for Python processing.")
 
-        if not state.get("analysis_required", False):
+        requested_tables = state.get("requested_tables") or []
+        multiple_tables = len(requested_tables) > 1
+
+        # A single SQL-ready result can still skip Pandas.
+        # Multiple outputs need to be assembled before Flask can display them.
+        if not state.get("analysis_required", False) and not multiple_tables:
 
             print("\n[PYTHON SKIPPED] No calculation needed: using the SQL result as is.")
             return {
@@ -664,10 +768,38 @@ def python_node(state: dict) -> dict:
                     df=df,
                     request_mode=state["request_mode"],
                     previous_error=last_error,
+                    requested_tables=requested_tables,
                 )
                 print(f"\n[GENERATED PYTHON CODE, attempt {attempt}]")
                 print(code)
 
+                if multiple_tables:
+                    frames, error = run_python_on_dataframe(
+                        df,
+                        code,
+                        expected_tables=len(requested_tables),
+                    )
+
+                    if error:
+                        raise RuntimeError(error)
+
+                    final_tables = []
+                    for spec, frame in zip(requested_tables, frames):
+                        final_tables.append({
+                            "title": spec["title"],
+                            "df": frame,
+                        })
+                        print(f"[FINAL TABLE] {spec['title']}: {len(frame)} rows")
+
+                    return {
+                        "python_code": code,
+                        # Existing downstream code reads one primary DataFrame.
+                        "python_result": frames[0],
+                        # Flask receives every requested output here.
+                        "final_tables": final_tables,
+                        "error": None,
+                    }
+                
                 result_df, error = run_python_on_dataframe(df, code)
                 if error:
                     raise RuntimeError(error)
@@ -787,6 +919,10 @@ def route_after_python(state: dict) -> str:
     if df is None:
         return "final_response_node"
 
+    # Pandas has already produced every requested final table.
+    if state.get("final_tables"):
+        return "final_response_node"
+
     row_threshold = 50
 
     if len(df) > row_threshold and (
@@ -806,26 +942,6 @@ def route_after_python(state: dict) -> str:
 
     return "final_response_node"
 
-# def summarize_for_llm(df: pd.DataFrame, head_rows: int = 25, tail_rows: int = 5) -> str:
-#     parts = [
-#         f"Total rows: {len(df)}",
-#         f"Columns: {list(df.columns)}",
-#     ]
- 
-#     numeric = df.select_dtypes("number")
-#     if not numeric.empty:
-#         parts.append("Numeric summary (all rows):\n" + numeric.describe().round(2).to_string())
- 
-#     if len(df) <= head_rows + tail_rows:
-#         parts.append("All rows:\n" + df.to_string(index=False))
-#     else:
-#         parts.append(f"First {head_rows} rows:\n" + df.head(head_rows).to_string(index=False))
-#         parts.append(f"Last {tail_rows} rows:\n" + df.tail(tail_rows).to_string(index=False))
- 
-#     return "\n\n".join(parts)
-
-# ------------------------------------------------------------------
-
 # Identifier-like columns: statistics on them are meaningless
 ID_COLUMN = re.compile(r"(?i)(^|_)(key|code|id|number|rank|row_num)$")
 
@@ -841,262 +957,6 @@ def fmt_value(value) -> str:
         number = float(value)
         return f"{int(number):,}" if number.is_integer() else f"{number:,.2f}"
     return str(value)
-
-
-# def build_facts(df: pd.DataFrame, max_measures: int = 3) -> str:
-#     """Facts computed over ALL rows, so the LLM never counts, adds or compares."""
-
-#     lines = [
-#         f"Rows: {len(df)}",
-#         f"Columns: {', '.join(str(c) for c in df.columns)}",
-#     ]
-
-#     number_cols = list(df.select_dtypes("number").columns)
-#     measure_cols = [c for c in number_cols if not ID_COLUMN.search(str(c))]
-#     text_cols = [c for c in df.columns if c not in number_cols]
-
-#     # A readable name for every row (for example "France" or "Tents / Web")
-#     if text_cols:
-#         labels = df[text_cols].astype(str).agg(" / ".join, axis=1)
-#     else:
-#         labels = pd.Series(df.index.astype(str), index=df.index)
-
-#     # Highest, lowest, total and top-3 share for each measure
-#     for col in measure_cols[:max_measures]:
-#         if df[col].nunique(dropna=True) == 1:
-#             lines.append(
-#                 f"{col}: every row has the same value = "
-#                 f"{fmt_value(df[col].dropna().iloc[0])}"
-#             )
-#             continue
-#         tmp = pd.DataFrame({"label": labels, "value": df[col]}).dropna(subset=["value"])
-#         if tmp.empty:
-#             continue
-
-#         tmp = tmp.sort_values("value", ascending=False)
-
-#         highest = ", ".join(
-#             f"{row.label} ({fmt_value(row.value)})" for row in tmp.head(3).itertuples()
-#         )
-#         lowest = ", ".join(
-#             f"{row.label} ({fmt_value(row.value)})"
-#             for row in tmp.tail(3).iloc[::-1].itertuples()
-#         )
-#         lines.append(f"{col}: highest three = {highest}")
-#         lines.append(f"{col}: lowest three = {lowest}")
-
-#         if not NON_ADDITIVE.search(str(col)):
-#             total = tmp["value"].sum()
-#             lines.append(f"{col}: total = {fmt_value(total)}")
-#             if total and len(tmp) > 3:
-#                 share = tmp["value"].head(3).sum() / total * 100
-#                 lines.append(f"{col}: the top three together are {share:.2f}% of the total")
-
-#     # Counts for small category columns (for example retailer type)
-#     n_rows = len(df)
-
-#     def describe_counts(series) -> str:
-#         return ", ".join(
-#             f"{name} = {count} ({count / n_rows * 100:.2f}%)"
-#             for name, count in series.items()
-#         )
-
-#     for col in text_cols:
-#         distinct = df[col].nunique()
-#         if 1 < distinct <= 15 and distinct < n_rows:
-#             counts = df[col].value_counts()
-
-#             if distinct <= 8:
-#                 lines.append(
-#                     f"{col}: {distinct} distinct values, all listed: "
-#                     f"{describe_counts(counts)}"
-#                 )
-#             else:
-#                 lines.append(
-#                     f"{col}: {distinct} distinct values. "
-#                     f"Most frequent five: {describe_counts(counts.head(5))}"
-#                 )
-#                 lines.append(
-#                     f"{col}: least frequent two (smallest first): "
-#                     f"{describe_counts(counts.tail(2).iloc[::-1])}"
-#                 )
-#     return "\n".join(lines)
-
-# def final_response_node(state: dict) -> dict:
-#     """Generate a short insights-only answer from facts computed in Python."""
-
-#     error = state.get("error")
-#     if error and str(error).startswith("UNSUPPORTED:"):
-#         reason = str(error).split(":", 1)[1].strip()
-#         return {
-#             "final_response": (
-#                 "I can't answer that from the available data. "
-#                 f"{reason} "
-#                 "If you want an estimate, include your own assumption in "
-#                 "the question, for example: \"assume cost is 60% of revenue\"."
-#             ),
-#             "error": None,
-#         }
-
-#     try:
-#         question = state["question"]
-
-#         if state.get("error"):
-#             return {
-#                 "final_response": (
-#                     "I couldn't complete that request. "
-#                     "The technical details are shown below."
-#                 )
-#             }
-
-#         analysis_df = state.get("analysis_result")
-
-#         if analysis_df is not None:
-#             df = analysis_df
-#             data_source = "Analysis Result (computed from the full dataset)"
-#         else:
-#             df = state.get("python_result")
-#             data_source = "Processed Data"
-
-#         if df is None:
-#             return {"final_response": "No processed data is available."}
-
-#         # No data: answer without calling the LLM
-#         if df.empty or df.isna().to_numpy().all():
-#             return {
-#                 "final_response": "No records were found for this request.",
-#                 "error": None,
-#             }
-
-#         total_rows = len(df)
-
-#         facts = build_facts(df) or "No additional facts."
-#         data_preview = "FACTS (computed by the application over all rows):\n" + facts
-
-#         if total_rows <= 50:
-#             data_preview += "\n\nALL ROWS:\n" + df.round(2).to_string(index=False)
-
-#         fact_note = (
-#             f"The result has {total_rows} rows. The FACTS below were computed by "
-#             "the application over all of them. Use the FACTS for every highest, "
-#             "lowest, total, count and combined share. Never count, add up or "
-#             "compare values yourself."
-#         )
-
-#         if state.get("request_mode") == "full_results":
-#             style_note = (
-#                 "The user asked to see the rows. The application shows the "
-#                 "table, so write only 1 or 2 key insights and do not mention "
-#                 "where the table is. If the FACTS contain nothing beyond the "
-#                 "row count, write one sentence only."
-#             )
-#         else:
-#             style_note = ""
-
-#         if total_rows == 1:
-#             style_note = (
-#                 "The result is a single row. Answer in one sentence that "
-#                 "states the value, and add nothing else."
-#             )
-
-#         system_prompt = """
-#         You are a data analysis assistant.
-
-#         The user already sees the full result table in a Results panel
-#         under your answer, so never repeat it.
-
-#         Write insights only:
-#         - Start with one sentence that directly answers the question.
-#         - Then give 2 to 4 short findings based on the FACTS: the leaders,
-#           the lowest, the gap or concentration.
-#         - Start each finding on a new line with a dash.
-#         - Plain text only: no Markdown headings, bold text or tables.
-#         - Never write a table or a row-by-row list.
-#         - Use only the FACTS and the rows shown. Never invent, estimate,
-#           count, add up or re-sort values.
-#         - Only state what the data shows. Do not guess reasons and do not
-#           comment on key, code or ID columns.
-#         - Round numbers to at most 2 decimals and use thousands separators
-#           (for example 15,722,077 and 17.62%).
-#         - When numbers are quantities, call them "sales quantity" or "units",
-#           never just "sales". If you give a percentage, say what it is a
-#           share of (for example "share of total quantity").
-#         - Do not add currency symbols such as $, ₹ or €.
-#         - Never reply with only a record count. Always state findings.
-#         - If the result is empty, write one sentence only.
-#         - Do not generate SQL or Python code.
-#         - Only if the question itself uses the word "customer" or "customers":
-#           answer using retailers and note in one short sentence that
-#           customers are represented by retailers. Otherwise never mention
-#           customers.
-#         - "Purchases" means revenue (quantity times unit sale price).
-#         - If the question gave an assumption value (such as a tax rate or
-#           cost percentage), restate it in one short sentence.
-#         - State how many distinct values or categories exist only if the
-#           FACTS give that number.
-#         - Call an item "least common" or "lowest" only if the FACTS label
-#           it that way.
-#         - Use the percentages given in the FACTS. Never calculate your own.
-#         - Never say that all rows are listed in the table. Say how many rows
-#           the result contains (for example "The result contains 556 retailers").
-#         - Refer to the data in business terms (for example "retailers"),
-#           not "rows" or "columns". Never quote a column name such as
-#           retailer_type_count.
-#         """
-
-#         human_prompt = f"""
-#         User Question:
-#         {question}
-
-#         Data Source:
-#         {data_source}
-
-#         {fact_note}
-
-#         {style_note}
-
-#         {data_preview}
-
-#         Based on the facts, provide the final response.
-#         """
-
-#         response = llm.invoke([
-#             SystemMessage(content=system_prompt),
-#             HumanMessage(content=human_prompt),
-#         ])
-
-#         text = response.content
-
-#         # Safety net: remove any Markdown table lines the model wrote anyway
-#         text = re.sub(r"(?m)^[ \t]*\|.*\|[ \t]*\r?\n?", "", text).strip()
-
-#         if not text:
-#             text = "The results are shown in the table below."
-
-#         notes = []
-
-#         if state.get("request_mode") == "full_results":
-#             notes.append("The full table is listed in the Results panel below.")
-
-#         if total_rows > DISPLAY_ROWS:
-#             notes.append(
-#                 f"Showing the first {DISPLAY_ROWS} of {total_rows} rows. "
-#                 "Use the download link under the table to get all rows."
-#             )
-
-#         if notes:
-#             text = text + "\n\n" + " ".join(notes)
-
-#         return {"final_response": text, "error": None}
-
-#     except Exception as e:
-#         return {
-#             "final_response": (
-#                 "I couldn't complete that request. "
-#                 "The technical details are shown below."
-#             ),
-#             "error": str(e),
-#         }
 
 # -----------------------------------------------------------------------
 # TRIAL CODE
@@ -1226,157 +1086,160 @@ def build_facts(df: pd.DataFrame, max_measures: int = 3) -> str:
 
 
 def final_response_node(state: dict) -> dict:
-    """Generate a concise, formatted insights answer from facts computed in Python."""
+    """Write a plain-language answer using the completed result tables."""
 
     error = state.get("error")
+
+    # An unsupported question already has a reason from the planner.
     if error and str(error).startswith("UNSUPPORTED:"):
         reason = str(error).split(":", 1)[1].strip()
         return {
-            "final_response": (
-                "I can't answer that from the available data. "
-                f"{reason} "
-                "If you want an estimate, include your own assumption in "
-                "the question, for example: \"assume cost is 60% of revenue\"."
-            ),
+            "final_response": f"I can't answer that from the available data. {reason}",
             "error": None,
+        }
+
+    # Keep the original error in state so Flask can show its details.
+    if error:
+        return {
+            "final_response": (
+                "I couldn't complete that request. "
+                "The technical details are shown below."
+            )
         }
 
     try:
         question = state["question"]
 
-        if state.get("error"):
-            return {
-                "final_response": (
-                    "I couldn't complete that request. "
-                    "The technical details are shown below."
-                )
-            }
+        # Multi-table requests already have titled DataFrames in final_tables.
+        # Use those same tables so the written answer matches what Flask shows.
+        tables = state.get("final_tables") or []
 
-        analysis_df = state.get("analysis_result")
-        if analysis_df is not None:
-            df = analysis_df
-            data_source = "Analysis Result (computed from the full dataset)"
-        else:
-            df = state.get("python_result")
-            data_source = "Processed Data"
+        # Single-result requests use the existing analysis or Python output.
+        if not tables:
+            df = state.get("analysis_result")
+            if df is None:
+                df = state.get("python_result")
 
-        if df is None:
-            return {"final_response": "No processed data is available."}
+            if df is None:
+                return {"final_response": "No processed data is available."}
 
-        if df.empty or df.isna().to_numpy().all():
+            requested = state.get("requested_tables") or []
+            title = requested[0].get("title") if len(requested) == 1 else None
+            tables = [{"title": title or "Result", "df": df}]
+
+        # Build facts separately for each table. A shortlist and its full
+        # breakdown overlap, so their totals must never be added together.
+        sections = []
+        has_data = False
+
+        for table in tables:
+            title = table["title"]
+            df = table["df"]
+
+            if df.empty or df.isna().to_numpy().all():
+                sections.append(f"Result: {title}\nNo matching records.")
+                continue
+
+            has_data = True
+            section = [
+                f"Result: {title}",
+                f"Number of records in this result: {len(df)}",
+                "Facts calculated over this result:",
+                build_facts(df) or "No additional facts.",
+            ]
+
+            # Small results, such as a top-five list, can be supplied in full.
+            # Larger results contribute facts without sending every record.
+            if len(df) <= 25:
+                section.extend([
+                    "Values:",
+                    df.to_string(index=False),
+                ])
+
+            sections.append("\n".join(section))
+
+        if not has_data:
             return {
                 "final_response": "No records were found for this request.",
                 "error": None,
             }
 
-        total_rows = len(df)
-        facts = build_facts(df) or "No additional facts."
-        data_preview = "FACTS (computed by the application over all rows):\n" + facts
+        system_prompt = """
+You write answers for a sales data assistant. The user can already inspect
+the result tables below your answer.
 
-        if total_rows <= 25:
-            data_preview += "\n\nALL ROWS:\n" + df.round(2).to_string(index=False)
+Answer the user's actual question in everyday language. Lead with the
+requested number, name, or comparison. A simple question usually needs
+one or two sentences. For a question with several parts, cover each part.
+Use bullets only when they make the answer easier to read.
 
-        fact_note = (
-            f"The final result contains {total_rows} rows. "
-            "Statistics computed by build_facts describe only these returned rows. "
-            "For a requested percentage or contribution, use the value already "
-            "calculated by SQL or Pandas when it is present in the supplied facts "
-            "or result rows. Do not recalculate it from the displayed subset. "
-            "If the denominator is unclear, do not claim it covers all sales."
+Choose words that describe what was measured. For counts by category,
+say "most common" or "least common". For revenue, say "highest revenue"
+or "lowest revenue". For a ranking, state the rank and measure. Include
+a comparison, average, or lowest value only when it answers the question.
+Do not use a fixed set of headings.
+
+Use only the supplied facts and values. A record count is an entity count
+only when each record represents one distinct entity. Avoid guessing causes.
+If the question includes an assumption used in the result, mention it briefly.
+
+Keep each fact within the scope of its result. A retailer ranked fifth in
+a top-five list is fifth in that ranking. Describe it as such if relevant.
+A shortlist may contain records that also appear in the full breakdown.
+Never add totals or counts across overlapping tables.
+
+For percentages, prefer the SQL or Pandas value calculated for the user's
+question. Preserve its denominator. A share of retailer count and a share
+of revenue measure different things. Never substitute one for the other.
+If the denominator is unclear, avoid claiming a broader scope. Use a
+combined percentage only when it is supplied for the relevant group.
+
+Use business names for measures. Call sales quantity "units" or "sales
+quantity". Use thousands separators and normally round to at most two
+decimal places. For a small positive percentage below 0.01%, say
+"less than 0.01%" when rounding would otherwise imply zero. Do not invent
+currency symbols. Use bold sparingly for the direct answer.
+
+For a ranking request, start with a sentence naming the leader and its
+value. If a ranked table is visible, summarize the main finding in prose.
+Avoid a standalone heading or a Markdown table. Include a combined share
+only when the application supplies that figure. Use a currency symbol
+only when the supplied data identifies the currency.
+
+Do not include Markdown tables, code fences, pagination instructions, or
+download instructions. The interface displays those separately.
+""".strip()
+
+        data_context = "\n\n".join(sections)
+        human_prompt = (
+            f"User question:\n{question}\n\n"
+            f"Completed results:\n{data_context}"
         )
 
-        if total_rows == 1:
-            style_note = (
-                "The result is a single row. Answer in one clear sentence stating the value."
-            )
-        elif state.get("request_mode") == "full_results":
-            style_note = (
-                "The user asked to see the full records. Write 1 or 2 brief key takeaways "
-                "without mentioning the Results panel or table."
-            )
-        else:
-            style_note = (
-                "Structure the response as:\n"
-                "1. One opening sentence that directly answers the question and naturally includes "
-                "the total and how many entities/items are covered (do NOT tack on 'The result contains X rows' at the end).\n"
-                "2. 3 to 4 bullet points (each starting with '- ') with bold lead-in labels highlighting: "
-                "the top leader and its gap/ratio vs. #2 or lowest, concentration/average context, and the lowest performers."
-            )
-
-        system_prompt = """
-You are a clear, concise business data analyst.
-The user already sees the full table below your answer, so never repeat it row by row.
-
-Formatting (clean Markdown):
-- Start with one crisp summary sentence, bolding the headline total and scope (e.g., "Across **21 countries**, total sales quantity is **89,237,091 units**.").
-- Follow with 3 to 4 bullet points using "- " with bold lead-in labels:
-  - **Top performer:** ...
-  - **Concentration & spread:** ...
-  - **Lowest performers:** ...
-- Bold key entity names and headline numbers, without bolding entire sentences.
-- Never include Markdown tables or code fences (```).
-
-Grounding & Precision:
-- Use only the FACTS and rows provided. Never invent reasons, guess causes, or comment on key/code/ID columns.
-- Round numbers to at most 2 decimals with thousands separators (e.g., 15,722,077 and 17.62%).
-- Call quantities "sales quantity" or "units", never just "sales". State what every percentage is a share of.
-- Do not add currency symbols ($, ₹, €).
-- Refer to data in business terms (e.g., "countries", "retailers"), never "rows" or "columns", and never quote raw column names.
-- Only mention "customers" (noting they are represented by retailers) if the question itself uses the word "customer" or "customers".
-- If the question provided an assumption (such as a tax rate or cost percentage), restate it in one short sentence.
-- When a result contains a subtotal and a precomputed percentage, describe
-  them separately. Call the subtotal "combined revenue of the returned
-  retailers" or use the corresponding entity and measure. Preserve the
-  denominator used for the percentage. If its scope is unclear, report
-  the supplied percentage without attributing it to the displayed subtotal.
-- Qualify highest and lowest statements with the result scope. For a top-five
-  list, say "fifth among the top five" rather than "lowest-performing retailer."
-        """
-
-        human_prompt = f"""
-User Question:
-{question}
-
-Data Source:
-{data_source}
-
-{fact_note}
-
-{style_note}
-
-{data_preview}
-"""
-
+        # Use the existing tracked answer call for both single- and
+        # multi-table questions.
         response = invoke_tracked("answer", llm, [
             SystemMessage(content=system_prompt),
             HumanMessage(content=human_prompt),
         ])
 
-        text = response.content
+        # Remove Markdown table lines if the model repeats a result table.
+        text = re.sub(
+            r"(?m)^[ \t]*\|.*\|[ \t]*\r?\n?",
+            "",
+            response.content,
+        ).strip()
 
-        # Safety net: remove any Markdown table lines the model wrote anyway
-        text = re.sub(r"(?m)^[ \t]*\|.*\|[ \t]*\r?\n?", "", text).strip()
+        return {
+            "final_response": text or "The results are shown below.",
+            "error": None,
+        }
 
-        if not text:
-            text = "The results are shown in the table below."
-
-        notes = []
-        if total_rows > DISPLAY_ROWS:
-            notes.append(
-                f"Showing the first {DISPLAY_ROWS} of {total_rows} rows. "
-                "Use the download link under the table to get all rows."
-            )
-
-        if notes:
-            text = text + "\n\n" + " ".join(notes)
-
-        return {"final_response": text, "error": None}
-
-    except Exception as e:
+    except Exception as exc:
         return {
             "final_response": (
                 "I couldn't complete that request. "
                 "The technical details are shown below."
             ),
-            "error": str(e),
+            "error": str(exc),
         }

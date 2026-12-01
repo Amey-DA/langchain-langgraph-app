@@ -70,56 +70,123 @@ def validate_code(code: str):
 
 
 def emit(obj):
+    """Send one JSON response back to the parent Flask process."""
     sys.stdout.write(json.dumps(obj))
 
 
+def serialize_frame(frame: pd.DataFrame, *, require_unique_columns=False) -> str:
+    """Prepare one result table for display and convert it to JSON."""
+
+    # A Pandas groupby can store labels such as retailer or month in the
+    # index. Move those labels into columns so they appear in the UI.
+    idx = frame.index
+
+    if (
+        isinstance(idx, pd.MultiIndex)
+        or idx.name is not None
+        or not pd.api.types.is_integer_dtype(idx)
+    ):
+        frame = frame.reset_index()
+    else:
+        # An ordinary integer index is just a row position.
+        # A user-facing rank should be an explicit column named "rank".
+        frame = frame.reset_index(drop=True)
+
+    # Aggregations can produce two-level headings such as ("revenue", "sum").
+    # Convert them into readable column names such as "revenue_sum".
+    if isinstance(frame.columns, pd.MultiIndex):
+        frame.columns = [
+            "_".join(str(part) for part in column if str(part))
+            for column in frame.columns
+        ]
+    else:
+        frame.columns = [str(column) for column in frame.columns]
+
+    # For the new multi-table path, catch duplicate display names after
+    # formatting so the generator can correct them on its next attempt.
+    if require_unique_columns and not frame.columns.is_unique:
+        raise ValueError("Each result table must have distinct column names.")
+
+    return frame.to_json(orient="split", date_format="iso")
+
+
 def main():
-    payload = json.load(sys.stdin)
-    code = payload["code"]
-
-    error = validate_code(code)
-    if error:
-        emit({"ok": False, "error": error})
-        return
-
-    df = pd.read_json(
-        io.StringIO(payload["df"]), orient="split",
-        convert_dates=False, dtype=False,
-    )    
-    
-    namespace = {"__builtins__": SAFE_BUILTINS, "df": df, "pd": pd, "np": np}
-
+    """Read the input, run the validated code, and return its result."""
     try:
+        payload = json.load(sys.stdin)
+        code = payload["code"]
+
+        # Existing callers omit this field and receive one DataFrame.
+        # A multi-table caller supplies the number of tables in the plan.
+        expected_tables = payload.get("expected_tables", 0)
+
+        if type(expected_tables) is not int or expected_tables < 0:
+            raise ValueError("expected_tables must be a non-negative integer.")
+
+        error = validate_code(code)
+        if error:
+            emit({"ok": False, "error": error})
+            return
+
+        # Restore the DataFrame supplied by the parent process.
+        df = pd.read_json(
+            io.StringIO(payload["df"]),
+            orient="split",
+            convert_dates=False,
+            dtype=False,
+        )
+
+        namespace = {
+            "__builtins__": SAFE_BUILTINS,
+            "df": df,
+            "pd": pd,
+            "np": np,
+        }
+
         exec(compile(code, "<llm_code>", "exec"), namespace)
         result = namespace.get("result")
 
-        if result is None:
-            emit({"ok": False, "error": "Assign the final DataFrame to a variable named `result`."})
+        # Multi-table mode: expect one DataFrame per planned table.
+        # Preserve their order so the parent can match each one to its title.
+        if expected_tables > 0:
+            if not isinstance(result, list):
+                raise TypeError(
+                    "Assign a list of DataFrames to result, in requested table order."
+                )
+
+            if len(result) != expected_tables:
+                raise ValueError(
+                    f"Expected {expected_tables} result tables, received {len(result)}."
+                )
+
+            tables = []
+
+            for position, frame in enumerate(result, start=1):
+                if not isinstance(frame, pd.DataFrame):
+                    raise TypeError(
+                        f"Result table {position} must be a Pandas DataFrame."
+                    )
+
+                tables.append(
+                    serialize_frame(frame, require_unique_columns=True)
+                )
+
+            emit({"ok": True, "tables": tables})
             return
+
+        # Single-result mode: preserve the behavior used by python_node,
+        # analysis execution, and any existing LangChain tool callers.
+        if result is None:
+            raise ValueError(
+                "Assign the final DataFrame to a variable named `result`."
+            )
 
         if isinstance(result, pd.Series):
             result = result.reset_index()
         elif not isinstance(result, pd.DataFrame):
             result = pd.DataFrame({"VALUE": [result]})
 
-        # Keep group labels: turn a named, multi-level or non-integer index
-        # into columns, otherwise drop the meaningless integer index.
-        idx = result.index
-        if (
-            isinstance(idx, pd.MultiIndex)
-            or idx.name is not None
-            or not pd.api.types.is_integer_dtype(idx)
-        ):
-            result = result.reset_index()
-        else:
-            result = result.reset_index(drop=True)
-
-        # Flatten MultiIndex columns.
-        if isinstance(result.columns, pd.MultiIndex):
-            result.columns = ["_".join(str(p) for p in c if str(p)) for c in result.columns]
-
-        result.columns = [str(c) for c in result.columns]
-        emit({"ok": True, "df": result.to_json(orient="split", date_format="iso")})
+        emit({"ok": True, "df": serialize_frame(result)})
 
     except Exception as exc:
         emit({"ok": False, "error": f"{type(exc).__name__}: {exc}"})

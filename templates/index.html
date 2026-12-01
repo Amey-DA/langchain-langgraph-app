@@ -130,20 +130,22 @@
                     {# 2. Final result tables. Each table has its own ID and page
                        controls, so two tables can be browsed independently. #}
                     {% for table in message.tables %}
-                    <details class="result-details"
-                             open
-                             data-result-table
-                             data-page-url="{{ url_for('result_page', table_id=table.id) }}"
-                             data-page-count="{{ table.page_count }}">
+                    <section class="result-details result-section"
+                          aria-labelledby="result-title-{{ table.id }}"
+                          data-result-table
+                          data-page-url="{{ url_for('result_page', table_id=table.id) }}"
+                          data-page-count="{{ table.page_count }}">
 
-                      {# The open attribute above makes results visible immediately. #}
-                      <summary>
+                    <header class="result-section-header">
+                      <h3 id="result-title-{{ table.id }}" class="result-section-title">
                         {{ table.title }}
-                        <span class="summary-meta">
-                          {{ "{:,}".format(table.row_count) }}
-                          {{ 'row' if table.row_count == 1 else 'rows' }}
-                        </span>
-                      </summary>
+                      </h3>
+
+                      <span class="result-section-count">
+                        {{ "{:,}".format(table.row_count) }}
+                        {{ 'row' if table.row_count == 1 else 'rows' }}
+                      </span>
+                    </header>
 
                       {% if table.row_count > 0 %}
 
@@ -220,7 +222,7 @@
                         <p class="result-note">No matching rows.</p>
                       {% endif %}
 
-                    </details>
+                      </section>
                     {% endfor %}
 
                     {# 3. Generated SQL appears below the tables.

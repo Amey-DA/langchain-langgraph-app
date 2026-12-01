@@ -549,3 +549,29 @@ tr:last-child td { border-bottom: 0; }
   border-color: #e5e2eb;
   cursor: default;
 }
+
+/* Always-visible table title, with the record count aligned to the right. */
+.result-section-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid #e6e3f1;
+}
+
+.result-section-title {
+  margin: 0;
+  color: #302447;
+  font-size: 1rem;
+  font-weight: 650;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.result-section-count {
+  flex-shrink: 0;
+  color: #655d78;
+  font-size: 0.875rem;
+  white-space: nowrap;
+}

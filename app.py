@@ -477,17 +477,35 @@ RUNNER_PATH = Path(__file__).parent / "sandbox_runner.py"
 PYTHON_TIMEOUT_SECONDS = 20
 
 
-def run_python_on_dataframe(df: pd.DataFrame, code: str):
-    """Run code in a child process. Returns (result_df, error_message)."""
-    payload = json.dumps(
-        {"code": code, "df": df.to_json(orient="split", date_format="iso")}
-    )
+def run_python_on_dataframe(
+    df: pd.DataFrame,
+    code: str,
+    *,
+    expected_tables: int = 0,
+):
+    """
+    Run generated Pandas code in the child process.
 
-    # Clean environment: API keys and SQL passwords never reach the child.
+    expected_tables=0: return (one DataFrame, None).
+    expected_tables>0: return (a list of that many DataFrames, None).
+    On failure: return (None, error_message).
+    """
+    if type(expected_tables) is not int or expected_tables < 0:
+        return None, "Error: expected_tables must be a non-negative integer."
+
+    # Tell the sandbox what code to run, which data to use, and how many
+    # result tables it should return.
+    payload = json.dumps({
+        "code": code,
+        "df": df.to_json(orient="split", date_format="iso"),
+        "expected_tables": expected_tables,
+    })
+
+    # Pass only the environment variables needed by the child process.
     env = {
-        k: os.environ[k]
-        for k in ("SYSTEMROOT", "TEMP", "TMP", "PATH")
-        if k in os.environ
+        key: os.environ[key]
+        for key in ("SYSTEMROOT", "TEMP", "TMP", "PATH")
+        if key in os.environ
     }
 
     try:
@@ -502,6 +520,8 @@ def run_python_on_dataframe(df: pd.DataFrame, code: str):
         )
     except subprocess.TimeoutExpired:
         return None, f"Error: the code ran longer than {PYTHON_TIMEOUT_SECONDS} seconds."
+    except OSError as error:
+        return None, f"Error: could not start the sandbox. {error}"
 
     if proc.returncode != 0:
         return None, f"Error: execution failed. {proc.stderr[-400:]}"
@@ -509,17 +529,52 @@ def run_python_on_dataframe(df: pd.DataFrame, code: str):
     try:
         out = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        return None, "Error: the code produced no valid result."
+        return None, "Error: the sandbox did not return valid JSON."
+
+    if not isinstance(out, dict):
+        return None, "Error: the sandbox returned an unexpected response."
 
     if not out.get("ok"):
-        return None, f"Error: {out.get('error')}"
+        return None, f"Error: {out.get('error', 'Sandbox execution failed.')}"
 
-    result_df = pd.read_json(
-        io.StringIO(out["df"]), orient="split",
-        convert_dates=False, dtype=False,
-    )
-        
-    return result_df, None
+    # The updated runner sends "tables" for a multi-table request.
+    # The original single-result path uses "df".
+    if expected_tables > 0:
+        encoded_frames = out.get("tables")
+
+        if not isinstance(encoded_frames, list):
+            return None, "Error: expected a list of tables from the sandbox."
+
+        if len(encoded_frames) != expected_tables:
+            return None, (
+                f"Error: expected {expected_tables} tables, "
+                f"but the sandbox returned {len(encoded_frames)}."
+            )
+    else:
+        encoded_frames = [out.get("df")]
+
+    # Restore each table using the same Pandas settings as the original code.
+    frames = []
+    for position, encoded_frame in enumerate(encoded_frames, start=1):
+        if not isinstance(encoded_frame, str):
+            return None, f"Error: table {position} is missing its DataFrame JSON."
+
+        try:
+            frame = pd.read_json(
+                io.StringIO(encoded_frame),
+                orient="split",
+                convert_dates=False,
+                dtype=False,
+            )
+        except (ValueError, TypeError, KeyError) as error:
+            return None, f"Error: could not restore table {position}. {error}"
+
+        frames.append(frame)
+
+    if expected_tables > 0:
+        return frames, None
+
+    return frames[0], None
 
 
 @tool

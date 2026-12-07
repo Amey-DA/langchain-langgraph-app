@@ -74,8 +74,27 @@ def add_message(messages, message):
 # Result table helpers
 # ------------------------------------------------------------
 
+def format_result_cell(column, value):
+    """Format one browser cell while keeping the saved numeric value intact."""
+    if pd.isna(value):
+        return ""
+
+    if column == "share_of_total_pct":
+        if 0 < value < 0.01:
+            return "<0.01%"
+        if -0.01 < value < 0:
+            return ">-0.01%"
+        return f"{value:,.2f}%"
+
+    return str(value)
+
 def make_table(title, df):
     """Attach a completed DataFrame to an answer and prepare its first page."""
+
+    # Flask uses this view for pagination and CSV export.
+    # The graph's original DataFrame still contains the denominator.
+    df = df.drop(columns=["__share_denominator"], errors="ignore")
+
     row_count = len(df)
     browse_count = min(row_count, BROWSE_LIMIT)
 
@@ -83,7 +102,10 @@ def make_table(title, df):
         "id": uuid.uuid4().hex,
         "title": title,
         "df": df,
-        "columns": [str(column) for column in df.columns],
+        "columns": [
+            "Share of total" if column == "share_of_total_pct" else str(column)
+            for column in df.columns
+        ],
         "row_count": row_count,
         "browse_count": browse_count,
         "page_count": (browse_count + PAGE_SIZE - 1) // PAGE_SIZE,
@@ -104,14 +126,17 @@ def page_data(table, page):
     # iloc slices by row position, even when Pandas kept an old index
     # after sorting or filtering the result.
     frame = table["df"].iloc[start:stop]
-    frame = frame.astype(object).where(frame.notna(), "")
+
 
     return {
         "page": page,
         "first_row": start + 1 if len(frame) else 0,
         "last_row": stop,
         "rows": [
-            [str(value) for value in row]
+            [
+                format_result_cell(column, value)
+                for column, value in zip(frame.columns, row)
+            ]
             for row in frame.itertuples(index=False, name=None)
         ],
     }
@@ -237,6 +262,8 @@ def home():
             "tables": result_tables(result),
             "request_mode": result.get("request_mode", ""),
             "analysis_required": result.get("analysis_required", False),
+            # Execution history for this specific answer.
+            "trace": result.get("trace"),
             "error": result.get("error"),
         })
 

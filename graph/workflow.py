@@ -10,7 +10,6 @@ from graph.nodes import (
     final_response_node
 )
 
-
 def build_graph():
 
     # Initialize the graph with our state structure

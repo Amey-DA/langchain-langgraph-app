@@ -1,6 +1,7 @@
 import re
 import ast
 import json
+import math
 from contextlib import closing
 from decimal import Decimal
 
@@ -9,9 +10,7 @@ import pandas as pd
 from app import llm, get_relevant_schema, get_sql_connection, BUSINESS_RULES_TEXT, VALUE_HINTS
 from langchain_core.messages import HumanMessage, SystemMessage
 from app import run_python_on_dataframe
-from llm_tracking import invoke_tracked
-
-DISPLAY_ROWS = 100  # keep equal to PREVIEW_ROWS in flask_app.py
+from llm_tracking import invoke_tracked, trace_step
 
 def extract_code(raw: str) -> str:
     """
@@ -64,10 +63,47 @@ Each entry has these fields:
 - description: what one row represents and which values it contains.
   Include relevant filters, units, and the denominator for percentages.
   Describe the finished table in business terms.
-- ranking: null for an unranked table. For a ranked table, use an object
-  with direction ("top" or "bottom"), metric (the measure used to rank),
-  and limit (the requested number of results, or null if unspecified).
-  For rankings within groups, specify the group in the description.
+- ranking: null for an unranked table.
+
+  For a ranked table, return an object containing these fields:
+
+  - direction: "top" or "bottom".
+
+  - metric: the exact numeric column name in the final DataFrame
+    containing the measure used for ranking.
+
+  - limit: the requested number of results, or null when unspecified.
+
+  - key_column: the exact column name that uniquely identifies
+    each ranked entity.
+
+  - name_column: the exact column name containing the entity's
+    readable business name.
+
+  - grouped: true when ranking separately within each group.
+    Otherwise false.
+
+  - additive: true only when the measure can safely be summed
+    across distinct, non-overlapping entities.
+    Revenue and sales quantity are normally additive.
+    Averages, percentages, ratios, margins and overlapping
+    distinct counts are not additive.
+
+  For percentage contribution rankings, metric must identify
+  the original measure used as the numerator, such as revenue
+  or total_quantity.
+
+  Preserve the key_column, name_column, metric and rank columns
+  in the final ranked DataFrame.
+
+  When a category has no separate unique key, its category name
+  may serve as both key_column and name_column if it uniquely
+  identifies each result.
+
+  Use the exact column aliases that will be available in the
+  final result.
+
+  Apply these rules to every entity and measure.
 
 Choose the tables by identifying what the user wants to inspect:
 
@@ -127,6 +163,28 @@ For a shortlist-only percentage question, compute the denominator over
 the intended group before limiting the result.
 
 Return valid JSON only.
+"""
+
+SHARE_OF_TOTAL_RULES = """
+For a requested percentage contribution to one overall total:
+
+- Apply the user's filters first. Calculate the denominator across the
+  full eligible group before selecting a top or bottom shortlist.
+- Name the percentage column share_of_total_pct. Store it on the 0–100
+  scale: 100.0 * measure / denominator. For example, store 1.55 for
+  a 1.55% share. If the denominator is zero, return a null percentage.
+- Include the exact denominator used in a column named
+  __share_denominator. This internal column may repeat on every row.
+- Keep both columns in the final output, including any shortlist derived
+  from the full breakdown. Preserve precision for display formatting.
+- These two names apply to a share of one overall total. For questions
+  with a separate denominator per group, label the group-specific
+  percentages separately.
+- For a ranked share-of-total result, include the entity's unique key
+  in the final output alongside its display name. In SQL, include the
+  key in the outermost SELECT. In Pandas, retain it when selecting the
+  final DataFrame columns. For retailer rankings, keep RETAILER_KEY
+  alongside RETAILER_NAME.
 """
 
 def generate_sql_plan(
@@ -267,7 +325,10 @@ If a previous attempt failed, use the supplied error to correct the plan.
         "plan_sql",
         llm,
         [
-            SystemMessage(content=system_prompt + "\n\n" + OUTPUT_PLAN_INSTRUCTIONS),
+            SystemMessage(
+                content=system_prompt + "\n\n" + OUTPUT_PLAN_INSTRUCTIONS
+                + "\n\n" + SHARE_OF_TOTAL_RULES
+            ),
             HumanMessage(content=json.dumps(user_input)),
         ],
     )
@@ -380,6 +441,7 @@ def clean_sql_query(query: str) -> str:
     """Remove Markdown fences and surrounding text from generated SQL."""
     return extract_code(query)
 
+@trace_step("SQL")
 def sql_node(state: dict) -> dict:
     """Generate a plan, execute validated SQL, and update the graph state."""
 
@@ -426,6 +488,45 @@ def sql_node(state: dict) -> dict:
             # This existing function validates the SQL before executing it.
             df = execute_sql_query(query)
             print(f"[SQL SUCCESS] Retrieved {len(df)} rows.")
+
+            # Validate ranked results that SQL has produced directly.
+            # Pandas-generated rankings are checked after processing
+            # by build_ranked_facts().
+            if not analysis_required and len(requested_tables) == 1:
+
+                ranking = requested_tables[0].get("ranking")
+
+                if isinstance(ranking, dict) and not ranking.get("grouped"):
+
+                    required_columns = [
+                        ranking.get("key_column"),
+                        ranking.get("name_column"),
+                        ranking.get("metric"),
+                        "rank",
+                    ]
+
+                    # Ask the planner to correct incomplete metadata.
+                    if not all(
+                        isinstance(col, str) and col.strip()
+                        for col in required_columns
+                    ):
+                        raise ValueError(
+                            "Provide key_column, name_column and metric "
+                            "for the ranked result."
+                        )
+
+                    # Check that SQL actually returned these columns.
+                    missing_columns = [
+                        col for col in required_columns
+                        if col not in df.columns
+                    ]
+
+                    if missing_columns:
+                        raise ValueError(
+                            f"Missing ranked result columns: {missing_columns}. "
+                            "Include them in the outermost SELECT and use "
+                            "the exact aliases specified in the ranking plan."
+                        )
 
             # Carry the table descriptions into LangGraph state so the
             # Pandas step knows which outputs the user expects.
@@ -581,6 +682,8 @@ If an error is shown, fix that specific problem.
             + json.dumps(requested_tables[0], ensure_ascii=False, indent=2)
         )
 
+    system_prompt += "\n\n" + SHARE_OF_TOTAL_RULES
+
     response = invoke_tracked("pandas", llm, [
         SystemMessage(content=system_prompt),
         HumanMessage(content=question)
@@ -653,6 +756,8 @@ RULES:
 25. Name a percentage column after the measure it is a share of, for
     example share_of_total_quantity_pct.
 26. Never add a column that holds the same value in every row.
+27. When retaining a share_of_total_pct result, also retain its corresponding
+__share_denominator column unchanged.
 
 ANALYSIS APPROACH:
 
@@ -690,6 +795,7 @@ generated code to address that specific error.
 
     return code
 
+@trace_step("Python")
 def python_node(state: dict) -> dict:
     """
     Execute Python code using the existing sandbox.
@@ -810,6 +916,7 @@ def python_node(state: dict) -> dict:
                     constant = [
                         c for c in result_df.columns
                         if c not in df.columns
+                        and c != "__share_denominator"
                         and result_df[c].nunique(dropna=False) == 1
                     ]
                     if constant:
@@ -850,6 +957,7 @@ def python_node(state: dict) -> dict:
 
         return {"error": str(error)}
 
+@trace_step("Analysis")
 def analysis_node(state: dict) -> dict:
 
     attempt = state.get("analysis_attempts", 0) + 1
@@ -890,6 +998,7 @@ def analysis_node(state: dict) -> dict:
             "error": str(error)
         }
 
+@trace_step("Router")
 def route_after_python(state: dict) -> str:
     """Route based on analysis requirement and execution status."""
 
@@ -959,10 +1068,13 @@ def fmt_value(value) -> str:
     return str(value)
 
 # -----------------------------------------------------------------------
-# TRIAL CODE
+# Build General Facts
 # -----------------------------------------------------------------------
 
-def build_facts(df: pd.DataFrame, max_measures: int = 3) -> str:
+def build_general_facts(
+    df: pd.DataFrame,
+    max_measures: int = 3
+) -> str:
     """Describe the rows in the final result passed to this function."""
 
     n_rows = len(df)
@@ -1084,7 +1196,232 @@ def build_facts(df: pd.DataFrame, max_measures: int = 3) -> str:
 
     return "\n".join(lines)
 
+def build_ranked_facts(
+    df: pd.DataFrame,
+    ranking: dict
+) -> str | None:
+    """
+    Generate calculated facts for ranked results.
 
+    Supports different entities, measures, ranking directions
+    and optional percentage contributions.
+
+    Returns None when the ranking cannot be verified so that
+    the application can use general fact generation.
+    """
+
+    # Step 1: Check whether ranking metadata is available.
+    # Rankings within groups require separate handling.
+    if not isinstance(ranking, dict):
+        return None
+
+    if ranking.get("grouped") is not False:
+        return None
+
+    # Step 2: Read the actual column names from the SQL plan.
+    key = ranking.get("key_column")
+    name = ranking.get("name_column")
+    metric = ranking.get("metric")
+    direction = ranking.get("direction")
+
+    # Step 3: Validate the ranking direction and DataFrame.
+    if direction not in ("top", "bottom"):
+        return None
+
+    if df.empty or not df.columns.is_unique:
+        return None
+
+    # Step 4: Ensure all required columns are available.
+    required = [key, name, metric, "rank"]
+
+    if not all(
+        isinstance(column, str) and column in df.columns
+        for column in required
+    ):
+        return None
+
+    # Step 5: Avoid calculations using missing values.
+    if df[required].isna().any().any():
+        return None
+
+    # Each entity must appear only once in the ranking.
+    if not df[key].is_unique:
+        return None
+
+    # Step 6: Validate the rank values.
+    # Expected ranks are 1, 2, 3 and so on.
+    ranks = pd.to_numeric(
+        df["rank"],
+        errors="coerce"
+    )
+
+    if sorted(ranks.tolist()) != list(range(1, len(df) + 1)):
+        return None
+
+    # Step 7: Arrange records according to their actual rank.
+    ordered = df.iloc[ranks.argsort()].reset_index(drop=True)
+
+    # Convert the ranking measure into numeric values.
+    values = pd.to_numeric(
+        ordered[metric],
+        errors="coerce"
+    )
+
+    if not values.map(math.isfinite).all():
+        return None
+
+    # Step 8: Verify that the ranking follows the requested order.
+    if direction == "top" and not values.is_monotonic_decreasing:
+        return None
+
+    if direction == "bottom" and not values.is_monotonic_increasing:
+        return None
+
+    # Convert technical column names into readable labels.
+    # Example: total_quantity becomes total quantity.
+    label = metric.replace("_", " ")
+
+    # Step 9: Prepare basic ranking facts.
+    lines = [
+        f"Ranking direction: {direction}.",
+        f"Ranked entries shown: {len(df)}.",
+        f"Rank 1: {ordered.at[0, name]}.",
+        f"Rank 1 {label}: {fmt_value(values.iloc[0])}.",
+        "Currency is unspecified. Omit currency symbols.",
+    ]
+
+    # Step 10: Handle percentage contribution questions.
+    if "share_of_total_pct" in df.columns:
+
+        # A combined percentage requires an additive measure
+        # and the original overall denominator.
+        if "__share_denominator" not in df.columns:
+            return None
+
+        if ranking.get("additive") is not True:
+            return None
+
+        totals = pd.to_numeric(
+            ordered["__share_denominator"],
+            errors="coerce"
+        )
+
+        total = totals.iloc[0]
+
+        # Every ranked entity must use the same valid denominator.
+        if (
+            totals.isna().any()
+            or totals.nunique() != 1
+            or not math.isfinite(total)
+            or total <= 0
+        ):
+            return None
+
+        # Step 11: Read percentages calculated by SQL or Pandas.
+        shares = pd.to_numeric(
+            ordered["share_of_total_pct"],
+            errors="coerce"
+        )
+
+        # Independently calculate the expected percentages.
+        expected = 100.0 * values / total
+
+        # Allow a small difference caused by rounding.
+        if (
+            shares.isna().any()
+            or not ((shares - expected).abs() <= 0.005).all()
+        ):
+            return None
+
+        # Step 12: Calculate the combined value and percentage.
+        subtotal = math.fsum(values)
+        combined_share = 100 * subtotal / total
+
+        lines.extend([
+            f"Overall {label} in scope: {fmt_value(total)}",
+            f"Rank 1 share: {expected.iloc[0]:.2f}%",
+            f"Combined {label} shown: {fmt_value(subtotal)}",
+            f"Combined share: {combined_share:.2f}%",
+        ])
+
+    # Step 13: Return the calculated facts as text.
+    return "\n".join(lines)
+
+def build_facts(
+    df: pd.DataFrame,
+    table_plan: dict | None = None,
+    max_measures: int = 3
+) -> str:
+    """
+    Common entry point for generating facts.
+
+    Selects the appropriate fact generation function
+    based on the requested table's metadata.
+    """
+
+    # Step 1: Retrieve ranking information from the planner.
+    ranking = (table_plan or {}).get("ranking")
+
+    # Step 2: Use specialized facts for ranked shortlists.
+    # Complete rankings may contain a specific entity that
+    # the user has asked about, so retain the general path.
+    if (
+        isinstance(ranking, dict)
+        and ranking.get("limit") is not None
+    ):
+        facts = build_ranked_facts(df, ranking)
+
+        if facts:
+            print("[FACTS] Using generic ranked facts.")
+            return facts
+
+        print("[FACTS] Ranking validation failed. Using general facts.")
+
+    # Step 3: Remove internal calculation columns before
+    # calculating general statistics.
+    visible_df = df.drop(
+        columns=["__share_denominator"],
+        errors="ignore"
+    )
+
+    # Step 4: Calculate general statistics over all returned rows.
+    lines = [
+        build_general_facts(visible_df, max_measures)
+    ]
+
+    # Step 5: Preserve the original overall denominator
+    # whenever it is available and consistent.
+    if (
+        "__share_denominator" in df.columns
+        and "share_of_total_pct" in df.columns
+    ):
+        totals = pd.to_numeric(
+            df["__share_denominator"],
+            errors="coerce"
+        )
+
+        if (
+            totals.notna().all()
+            and totals.nunique() == 1
+            and math.isfinite(totals.iloc[0])
+            and totals.iloc[0] > 0
+        ):
+            lines.append(
+                f"Overall total in scope: {fmt_value(totals.iloc[0])}"
+            )
+
+    # Step 6: Include individual records only for small results.
+    if len(visible_df) <= 25:
+        lines.extend([
+            "Values:",
+            visible_df.to_string(index=False),
+        ])
+
+    print("[FACTS] Using general facts.")
+
+    return "\n".join(lines)
+
+@trace_step("Final response")
 def final_response_node(state: dict) -> dict:
     """Write a plain-language answer using the completed result tables."""
 
@@ -1129,34 +1466,46 @@ def final_response_node(state: dict) -> dict:
 
         # Build facts separately for each table. A shortlist and its full
         # breakdown overlap, so their totals must never be added together.
+        # Store the calculated facts for each result table.
         sections = []
         has_data = False
 
-        for table in tables:
+        # Retrieve the original table descriptions from the planner.
+        requested_tables = state.get("requested_tables") or []
+
+        # Process every completed result table separately.
+        for index, table in enumerate(tables):
+
             title = table["title"]
             df = table["df"]
 
+            # Handle tables containing no meaningful records.
             if df.empty or df.isna().to_numpy().all():
-                sections.append(f"Result: {title}\nNo matching records.")
+                sections.append(
+                    f"Result: {title}\nNo matching records."
+                )
                 continue
 
             has_data = True
-            section = [
-                f"Result: {title}",
-                f"Number of records in this result: {len(df)}",
-                "Facts calculated over this result:",
-                build_facts(df) or "No additional facts.",
-            ]
 
-            # Small results, such as a top-five list, can be supplied in full.
-            # Larger results contribute facts without sending every record.
-            if len(df) <= 25:
-                section.extend([
-                    "Values:",
-                    df.to_string(index=False),
-                ])
+            # Match each completed table with its original plan.
+            # The multi-table Python node preserves the same order.
+            table_plan = (
+                requested_tables[index]
+                if index < len(requested_tables)
+                else {}
+            )
 
-            sections.append("\n".join(section))
+            # Generate facts using the common function.
+            facts = build_facts(
+                df=df,
+                table_plan=table_plan
+            )
+
+            # Prepare the information for the final answer model.
+            sections.append(
+                f"Result: {title}\n{facts}"
+            )
 
         if not has_data:
             return {
@@ -1165,49 +1514,64 @@ def final_response_node(state: dict) -> dict:
             }
 
         system_prompt = """
-You write answers for a sales data assistant. The user can already inspect
-the result tables below your answer.
+You write answers for the GoSales data assistant. The user can see the
+result tables directly below your answer. Write in plain business language.
 
-Answer the user's actual question in everyday language. Lead with the
-requested number, name, or comparison. A simple question usually needs
-one or two sentences. For a question with several parts, cover each part.
-Use bullets only when they make the answer easier to read.
+ANSWER THE QUESTION
+- Lead with what the user asked for. A simple question usually needs one
+  or two sentences. For a question with several parts, address each part.
+- For a count, state what was counted. Treat a record count as an entity
+  count only when each record represents one distinct entity.
+- For a ranking, name the first-ranked item and its value. Use wording
+  that matches the measure and direction: "most common retailer type",
+  "highest revenue", or "lowest sales quantity".
+- When the visible table lists the ranked items, summarize the main finding
+  in prose. Repeat the full list only if the user asks for it in the answer.
 
-Choose words that describe what was measured. For counts by category,
-say "most common" or "least common". For revenue, say "highest revenue"
-or "lowest revenue". For a ranking, state the rank and measure. Include
-a comparison, average, or lowest value only when it answers the question.
-Do not use a fixed set of headings.
+HANDLE SHARES AND PERCENTAGES
+- For a share-of-total question, start with the overall total and its
+  scope when the current results supply a verified denominator. Then answer
+  the question. For a ranked share, name the leader and its percentage.
+- If the verified total is unavailable, lead directly with the supplied
+  share. Never reconstruct a total from rounded percentages.
+- Use the share calculated by SQL or Pandas for the requested measure.
+  Values named share_of_total_pct are already on the 0–100 scale:
+  1.55 means 1.55%. Do not multiply them by 100 again.
+- Preserve the comparison group, including filters such as country or
+  period. A share of revenue and a share of the retailer count answer
+  different questions. If the scope is unclear, avoid claiming a wider one.
+- A shortlist subtotal covers only the selected items. Mention their
+  combined share only when the application supplies it as a calculated fact.
 
-Use only the supplied facts and values. A record count is an entity count
-only when each record represents one distinct entity. Avoid guessing causes.
-If the question includes an assumption used in the result, mention it briefly.
+GROUND EVERY CLAIM
+- Use only facts and values supplied for the current question. Mention
+  the number of entities behind a total only when the results establish
+  that count for the same group.
+- A full breakdown and its shortlist can contain the same entities.
+  Never add counts or totals across overlapping tables.
+- Keep rankings within their scope. Fifth in a top-five list means
+  fifth highest. It does not establish the lowest performer overall.
+- Include comparisons, averages, or extremes when they help answer the
+  question. Avoid guessing causes. If a user-supplied assumption was
+  used in the calculation, mention it briefly.
+- Describe the group covered by the query in plain language. For example,
+  say "Canadian retailers in GoSales" for retailers filtered by home country.
+  Use "market" or "market share" only when the data covers the whole market.
+- For a simple ranked-share question with a visible table, use two sentences.
+  First state the overall total and who it covers. Then give the shortlist's
+  combined share and the leader's name and share, when supplied.
+  End there. Mention each percentage once.
 
-Keep each fact within the scope of its result. A retailer ranked fifth in
-a top-five list is fifth in that ranking. Describe it as such if relevant.
-A shortlist may contain records that also appear in the full breakdown.
-Never add totals or counts across overlapping tables.
-
-For percentages, prefer the SQL or Pandas value calculated for the user's
-question. Preserve its denominator. A share of retailer count and a share
-of revenue measure different things. Never substitute one for the other.
-If the denominator is unclear, avoid claiming a broader scope. Use a
-combined percentage only when it is supplied for the relevant group.
-
-Use business names for measures. Call sales quantity "units" or "sales
-quantity". Use thousands separators and normally round to at most two
-decimal places. For a small positive percentage below 0.01%, say
-"less than 0.01%" when rounding would otherwise imply zero. Do not invent
-currency symbols. Use bold sparingly for the direct answer.
-
-For a ranking request, start with a sentence naming the leader and its
-value. If a ranked table is visible, summarize the main finding in prose.
-Avoid a standalone heading or a Markdown table. Include a combined share
-only when the application supplies that figure. Use a currency symbol
-only when the supplied data identifies the currency.
-
-Do not include Markdown tables, code fences, pagination instructions, or
-download instructions. The interface displays those separately.
+FORMAT FOR THE READER
+- Use business terms. Say "revenue" for revenue and "units" or "sales
+  quantity" for quantity. Use a currency symbol only when the supplied
+  data identifies the currency.
+- Use thousands separators and normally round to at most two decimal
+  places. If a small positive percentage would round to 0.00%, say
+  "less than 0.01%".
+- Use bold sparingly for key values or names. Use bullets only when they
+  improve readability. Omit fixed headings, Markdown tables, code fences,
+  and instructions about pagination or downloads.
 """.strip()
 
         data_context = "\n\n".join(sections)
@@ -1216,6 +1580,12 @@ download instructions. The interface displays those separately.
             f"Completed results:\n{data_context}"
         )
 
+        # # Print the exact messages used by the answer call during local testing.
+        # print("\n[ANSWER SYSTEM PROMPT]")
+        # print(system_prompt)
+        # print("\n[ANSWER HUMAN PROMPT]")
+        # print(human_prompt)
+        # print("[END ANSWER INPUT]\n")
         # Use the existing tracked answer call for both single- and
         # multi-table questions.
         response = invoke_tracked("answer", llm, [

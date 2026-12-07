@@ -106,9 +106,137 @@
                 <span class="answer-mark" aria-hidden="true">✦</span>
 
                 <div class="answer-body">
-                  <h2 class="answer-title">
-                    Data Assistant <small>{{ message.timestamp }}</small>
-                  </h2>
+                {# Display the workflow dropdown when tracking data is available. #}
+                {% if message.trace %}
+
+                <details class="workflow-trace">
+
+                  <!-- Assistant name, timestamp and dropdown arrow. -->
+                  <summary class="workflow-toggle">
+
+                    <h2 class="answer-title">
+                      Data Assistant
+                      <small>{{ message.timestamp }}</small>
+                    </h2>
+
+                    <span class="workflow-arrow" aria-hidden="true"></span>
+
+                    <span class="sr-only">View workflow execution</span>
+
+                  </summary>
+
+                  <!-- Workflow execution history for this answer. -->
+                  <div class="workflow-panel">
+
+                    <div class="workflow-header">
+                      <strong>Workflow execution</strong>
+
+                      <span class="workflow-step-count">
+                        {{ message.trace.steps|length }} steps
+                      </span>
+                    </div>
+
+                    <!-- Show the nodes in the actual execution order. -->
+                    <ol class="workflow-timeline">
+
+                      {% for step in message.trace.steps %}
+
+                      <li class="workflow-step">
+
+                        <!-- Status indicator for each step. -->
+                        <span
+                          class="workflow-dot {{ step.status|lower }}"
+                          aria-hidden="true">
+                        </span>
+
+                        <div class="workflow-step-content">
+
+                          <!-- Node name, status and execution time. -->
+                          <div class="workflow-step-heading">
+
+                            <span class="workflow-node-name">
+                              {% if step.name == "Router" %}
+                                Conditional Router
+                              {% else %}
+                                {{ step.name }} Node
+                              {% endif %}
+                            </span>
+
+                            <span class="workflow-status {{ step.status|lower }}">
+                              {{ step.status }}
+                            </span>
+
+                            <span class="workflow-time">
+                              {% if step.ms >= 1000 %}
+                                {{ "%.2f"|format(step.ms / 1000) }} s
+                              {% else %}
+                                {{ step.ms }} ms
+                              {% endif %}
+                            </span>
+
+                          </div>
+
+                          <!-- Plain-language explanation of the operation. -->
+                          <p class="workflow-description">
+                            {{ step.detail }}
+                          </p>
+
+                          <!-- Show the calls and retries made within this node. -->
+                          {% if step.calls > 0 %}
+
+                          <span class="workflow-call-count">
+
+                            {{ step.calls }}
+                            LLM {{ "call" if step.calls == 1 else "calls" }}
+
+                            {% if step.calls > 1 %}
+                              · {{ step.calls - 1 }}
+                              {{ "retry" if step.calls == 2 else "retries" }}
+                            {% endif %}
+
+                          </span>
+
+                          {% endif %}
+
+                        </div>
+
+                      </li>
+
+                      {% endfor %}
+
+                    </ol>
+
+                    <!-- Overall execution statistics. -->
+                    <div class="workflow-footer">
+
+                      <span>
+                        Total time
+                        <strong>
+                          {{ "%.2f"|format(message.trace.ms / 1000) }} s
+                        </strong>
+                      </span>
+
+                      <span>
+                        LLM calls
+                        <strong>{{ message.trace.calls }}</strong>
+                      </span>
+
+                    </div>
+
+                  </div>
+
+                </details>
+
+                {% else %}
+
+                {# Display the normal heading for messages without execution history. #}
+
+                <h2 class="answer-title">
+                  Data Assistant
+                  <small>{{ message.timestamp }}</small>
+                </h2>
+
+                {% endif %}
 
                   {% if message.request_mode %}
                   <p class="metadata">

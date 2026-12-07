@@ -575,3 +575,304 @@ tr:last-child td { border-bottom: 0; }
   font-size: 0.875rem;
   white-space: nowrap;
 }
+
+/* ============================================================
+   WORKFLOW TRACE
+   Execution history displayed beside the assistant timestamp.
+   ============================================================ */
+
+
+/* Remove the default card styling from the dropdown container. */
+
+details.workflow-trace {
+  display: block;
+  border: none;
+  background: transparent;
+  border-radius: 0;
+  overflow: visible;
+  margin: 4px 0 8px;
+}
+
+
+/* Assistant name, timestamp and dropdown arrow. */
+
+.workflow-trace > summary.workflow-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  list-style: none;
+  width: fit-content;
+}
+
+.workflow-trace[open] > summary.workflow-toggle {
+  border-bottom: none;
+}
+
+.workflow-toggle .answer-title {
+  margin: 0;
+  color: var(--ink);
+}
+
+
+/* Remove the existing default arrow from the left side. */
+
+.workflow-trace > summary.workflow-toggle::before {
+  content: none;
+}
+
+.workflow-toggle::-webkit-details-marker {
+  display: none;
+}
+
+
+/* Custom arrow placed after the timestamp. */
+
+.workflow-arrow {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-right: 1.6px solid var(--muted);
+  border-bottom: 1.6px solid var(--muted);
+  transform: rotate(45deg);
+  transition: transform 0.2s ease;
+  margin: -3px 4px 0 2px;
+}
+
+.workflow-toggle:hover .workflow-arrow {
+  border-color: var(--accent);
+}
+
+.workflow-trace[open] .workflow-arrow {
+  transform: rotate(225deg);
+  margin-top: 3px;
+}
+
+
+/* Expanded workflow panel. */
+
+.workflow-panel {
+  margin-top: 14px;
+  margin-bottom: 16px;
+  padding: 18px 20px;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 2px 8px rgba(35, 25, 75, 0.03);
+}
+
+
+/* Workflow heading. */
+
+.workflow-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20px;
+}
+
+.workflow-header strong {
+  color: var(--ink);
+  font-size: 0.92rem;
+  font-weight: 650;
+}
+
+.workflow-step-count {
+  font-size: 0.77rem;
+  color: var(--accent);
+  background: var(--soft-accent);
+  border-radius: 20px;
+  padding: 4px 10px;
+}
+
+
+/* Vertical timeline. */
+
+.workflow-timeline {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.workflow-step {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding-bottom: 22px;
+}
+
+.workflow-step:last-child {
+  padding-bottom: 0;
+}
+
+
+/* Connecting line between workflow steps. */
+
+.workflow-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 17px;
+  bottom: 0;
+  width: 1.5px;
+  background: #e2dff3;
+}
+
+
+/* Circular status indicators. */
+
+.workflow-dot {
+  position: relative;
+  flex-shrink: 0;
+  width: 11px;
+  height: 11px;
+  margin-top: 5px;
+  border-radius: 50%;
+}
+
+.workflow-dot.done {
+  background: #16a36a;
+  box-shadow: 0 0 0 4px #e6f7ef;
+}
+
+.workflow-dot.skipped {
+  background: #9291a4;
+  box-shadow: 0 0 0 4px #efeff4;
+}
+
+.workflow-dot.retry {
+  background: #d99719;
+  box-shadow: 0 0 0 4px #fff3d8;
+}
+
+.workflow-dot.failed,
+.workflow-dot.stopped {
+  background: #dc4b4b;
+  box-shadow: 0 0 0 4px #fce9e9;
+}
+
+
+/* Node name and time. */
+
+.workflow-step-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.workflow-step-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.workflow-node-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.workflow-time {
+  margin-left: auto;
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+
+/* Status labels. */
+
+.workflow-status {
+  font-size: 0.72rem;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+
+.workflow-status.done {
+  background: #e8f7ef;
+  color: #13784e;
+}
+
+.workflow-status.skipped {
+  background: #f0eff4;
+  color: #68657b;
+}
+
+.workflow-status.retry {
+  background: #fff3d8;
+  color: #90600c;
+}
+
+.workflow-status.failed,
+.workflow-status.stopped {
+  background: #fce9e9;
+  color: #b62d2d;
+}
+
+
+/* Step description and LLM calls. */
+
+.workflow-description {
+  margin: 5px 0 2px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.workflow-call-count {
+  display: inline-block;
+  margin-top: 3px;
+  font-size: 0.76rem;
+  color: var(--accent);
+}
+
+
+/* Total execution time and LLM usage. */
+
+.workflow-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  margin-top: 18px;
+  padding-top: 14px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.workflow-footer strong {
+  color: var(--ink);
+  margin-left: 5px;
+  font-weight: 650;
+}
+
+
+/* Adjust spacing for mobile screens. */
+
+@media (max-width: 600px) {
+
+  .workflow-panel {
+    padding: 14px;
+  }
+
+  .workflow-step {
+    gap: 12px;
+  }
+
+  .workflow-node-name {
+    font-size: 0.84rem;
+  }
+
+  .workflow-time {
+    font-size: 0.75rem;
+  }
+
+}

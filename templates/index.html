@@ -277,15 +277,52 @@
 
                       {% if table.row_count > 0 %}
 
-                        {# The range changes when the user moves to another page. #}
-                        <p class="result-note" aria-live="polite">
-                          Showing rows
-                          <span data-range>{{ table.first_page.first_row }}–{{ table.first_page.last_row }}</span>
-                          of {{ "{:,}".format(table.row_count) }}.
+                        {# Result toolbar containing the row count and CSV download icon. #}
+                        <div class="result-toolbar">
+
+                          {# Display the current range of records.
+                            JavaScript updates this range during pagination. #}
+                          <p class="result-note" aria-live="polite">
+                            Showing rows
+                            <span data-range>{{ table.first_page.first_row }}–{{ table.first_page.last_row }}</span>
+                            of {{ "{:,}".format(table.row_count) }}.
+
+                            {# Show the browsing limit message only for large datasets. #}
+                            {% if table.row_count > table.browse_count %}
+                              You can browse the first
+                              {{ "{:,}".format(table.browse_count) }} rows.
+                            {% endif %}
+                          </p>
+
+                          {# Download the complete result table as a CSV file. #}
                           {% if table.can_export %}
-                            You can browse the first {{ "{:,}".format(table.browse_count) }} rows.
+                            <a class="result-csv"
+                              href="{{ url_for('result_csv', table_id=table.id) }}"
+                              title="Download CSV"
+                              aria-label="Download {{ table.title }} as CSV"
+                              download>
+
+                              {# Download icon using an inline SVG. #}
+                              <svg xmlns="http://www.w3.org/2000/svg"
+                                  width="18"
+                                  height="18"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="1.8"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                  aria-hidden="true">
+
+                                <path d="M12 3v12"></path>
+                                <path d="m7 10 5 5 5-5"></path>
+                                <path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"></path>
+
+                              </svg>
+                            </a>
                           {% endif %}
-                        </p>
+
+                        </div>
 
                         {# Flask includes the first 20 rows in the HTML.
                            Additional pages load when the user clicks Next or Previous. #}
@@ -333,17 +370,6 @@
 
                         {# Display a message here if Flask cannot load the requested page. #}
                         <p class="error" data-page-error role="alert" hidden></p>
-                        {% endif %}
-
-                        {# Flask enables CSV export when this final table exceeds
-                           20,000 rows. The download includes every row in that table. #}
-                        {% if table.can_export %}
-                        <div class="download-row">
-                          <a class="download-link"
-                             href="{{ url_for('result_csv', table_id=table.id) }}">
-                            Export all {{ "{:,}".format(table.row_count) }} rows (CSV)
-                          </a>
-                        </div>
                         {% endif %}
 
                       {% else %}
@@ -501,6 +527,8 @@
       if (!previous || !next) return;
 
       const range = panel.querySelector("[data-range]");
+      range.textContent =
+      `${data.first_row.toLocaleString()}–${data.last_row.toLocaleString()}`;
       const pageNumber = panel.querySelector("[data-page-number]");
       const error = panel.querySelector("[data-page-error]");
       const pageCount = Number(panel.dataset.pageCount);

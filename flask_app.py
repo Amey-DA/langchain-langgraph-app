@@ -2,6 +2,7 @@ import os
 import uuid
 from datetime import datetime
 from io import BytesIO
+from werkzeug.utils import secure_filename
 
 import pandas as pd
 from flask import (
@@ -109,8 +110,9 @@ def make_table(title, df):
         "row_count": row_count,
         "browse_count": browse_count,
         "page_count": (browse_count + PAGE_SIZE - 1) // PAGE_SIZE,
-        "can_export": row_count > BROWSE_LIMIT,
-    }
+        # Allow CSV downloads for every non-empty result table.
+        "can_export": row_count > 0,    
+            }
 
     # The first page is included in the initial HTML. Later pages are
     # requested from Flask only when the user clicks Previous or Next.
@@ -305,31 +307,56 @@ def result_page(table_id):
 
 
 # ------------------------------------------------------------
-# CSV route — export the complete final table when it exceeds the cap
+# CSV route — download the complete final result table
 # ------------------------------------------------------------
 
 @app.get("/results/<table_id>/csv")
 def result_csv(table_id):
+    """
+    Download the complete result table as a CSV file.
+
+    Each result table has its own unique ID and belongs
+    to the current browser's chat session.
+    """
+
+    # Retrieve the result table belonging to the current session.
     table = get_owned_table(table_id)
 
+    # Prevent downloads for empty result tables.
     if not table["can_export"]:
         abort(404)
 
-    # Create the CSV only when someone clicks Export.
-    # utf-8-sig helps Excel open names containing accents correctly.
+    # Generate a valid filename using the result table title.
+    # Example: Top 5 retailers becomes Top_5_retailers.csv.
+    filename = secure_filename(table["title"])[:120] or "results"
+
+    # Create an in-memory file for CSV generation.
     buffer = BytesIO()
-    table["df"].to_csv(buffer, index=False, encoding="utf-8-sig")
+
+    # Export the complete DataFrame, including records
+    # beyond the pagination browsing limit.
+    # UTF-8 with BOM helps Excel display special characters.
+    table["df"].to_csv(
+        buffer,
+        index=False,
+        encoding="utf-8-sig"
+    )
+
+    # Move the file pointer back to the beginning.
     buffer.seek(0)
 
+    # Send the CSV file to the browser for downloading.
     response = send_file(
         buffer,
         as_attachment=True,
-        download_name=f"results-{table_id[:8]}.csv",
+        download_name=f"{filename}.csv",
         mimetype="text/csv",
     )
-    response.cache_control.no_store = True
-    return response
 
+    # Prevent the browser from caching private result data.
+    response.cache_control.no_store = True
+
+    return response
 
 # ------------------------------------------------------------
 # New Chat route — clear this chat and its saved result tables

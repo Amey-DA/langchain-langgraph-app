@@ -876,3 +876,73 @@ details.workflow-trace {
   }
 
 }
+
+/* ---------------------------------------------------------
+   Result toolbar
+   Row information on the left and download icon on the right
+--------------------------------------------------------- */
+
+.result-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 14px;
+    background-color: #ffffff;
+}
+
+/* Row count and pagination range */
+.result-toolbar .result-note {
+    margin: 0;
+    padding: 0;
+    flex: 1;
+    min-width: 0;
+    font-size: 0.85rem;
+    line-height: 1.5;
+    color: var(--muted, #686580);
+}
+
+/* CSV download icon */
+.result-csv {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+
+    color: var(--accent, #5943d4);
+    background-color: transparent;
+
+    border-radius: 7px;
+    text-decoration: none;
+    cursor: pointer;
+
+    transition: background-color 0.2s ease,
+                color 0.2s ease;
+}
+
+/* Keep the icon properly aligned */
+.result-csv svg {
+    display: block;
+    width: 18px;
+    height: 18px;
+}
+
+/* Light purple background when hovering */
+.result-csv:hover {
+    background-color: var(--soft-accent, #f0edff);
+    color: #4329bd;
+}
+
+/* Feedback when the user clicks the icon */
+.result-csv:active {
+    background-color: #e4defe;
+}
+
+/* Keyboard accessibility */
+.result-csv:focus-visible {
+    outline: 2px solid var(--accent, #5943d4);
+    outline-offset: 2px;
+}

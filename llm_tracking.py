@@ -146,6 +146,7 @@ def describe_step(label, state, result):
 
 # ------------------------------------------------------------
 # Decorator for tracking individual LangGraph nodes.
+# Also captures successfully executed SQL and Python code.
 # ------------------------------------------------------------
 
 def trace_step(label):
@@ -169,7 +170,7 @@ def trace_step(label):
             # Start measuring node execution time.
             start = perf_counter()
 
-            # Execute the original node function.
+            # Execute the original LangGraph node.
             result = function(state)
 
             # Calculate execution time in milliseconds.
@@ -187,14 +188,60 @@ def trace_step(label):
                 result
             )
 
-            # Append the step in its actual execution order.
-            steps.append({
+            # Prepare the workflow step information.
+            step = {
                 "name": label,
                 "status": status,
                 "detail": detail,
                 "ms": elapsed,
                 "calls": count,
-            })
+                "code": ""
+            }
+
+            # Capture code only after successful execution.
+            if status == "Done":
+
+                # --------------------------------------------
+                # SQL Node
+                # Store the successfully executed SQL query.
+                # --------------------------------------------
+
+                if label == "SQL":
+
+                    step["code"] = result.get("sql_query", "")
+
+                # --------------------------------------------
+                # Python Node
+                # Handles both initial Pandas processing
+                # and execution of analysis code.
+                # --------------------------------------------
+
+                elif label == "Python":
+
+                    # MODE 2: Analysis code execution.
+                    if state.get("analysis_code"):
+
+                        # The Analysis Node immediately precedes
+                        # this Python execution in our workflow.
+                        # Attach the code to that Analysis Node
+                        # only after successful execution.
+                        if (
+                            result.get("analysis_result") is not None
+                            and steps
+                            and steps[-1]["name"] == "Analysis"
+                            and steps[-1]["status"] == "Done"
+                        ):
+                            steps[-1]["code"] = state["analysis_code"]
+
+                    # MODE 1: Initial Pandas processing.
+                    else:
+
+                        step["code"] = result.get(
+                            "python_code", ""
+                        )
+
+            # Append the completed step in execution order.
+            steps.append(step)
 
             # Return the original node result to LangGraph.
             return result

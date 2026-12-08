@@ -946,3 +946,171 @@ details.workflow-trace {
     outline: 2px solid var(--accent, #5943d4);
     outline-offset: 2px;
 }
+
+/* ---------------------------------------------------------
+   Workflow execution time and code dropdown
+--------------------------------------------------------- */
+
+.workflow-time-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    margin-left: auto;
+    flex-shrink: 0;
+}
+
+.workflow-time-actions .workflow-time {
+    margin: 0;
+    white-space: nowrap;
+}
+
+/* Arrow button beside the execution time */
+
+.workflow-code-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+
+    width: 26px;
+    height: 26px;
+    padding: 0;
+
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+
+    color: var(--muted, #686580);
+    cursor: pointer;
+
+    transition: background-color 0.2s ease,
+                color 0.2s ease;
+}
+
+/* Purple hover effect */
+
+.workflow-code-toggle:hover {
+    background-color: var(--soft-accent, #f0edff);
+    color: var(--accent, #5943d4);
+}
+
+/* Smooth arrow rotation */
+
+.workflow-code-toggle svg {
+    display: block;
+    transition: transform 0.2s ease;
+}
+
+/* Rotate the right arrow downwards when expanded */
+
+.workflow-code-toggle[aria-expanded="true"] svg {
+    transform: rotate(90deg);
+}
+
+.workflow-code-toggle[aria-expanded="true"] {
+    color: var(--accent, #5943d4);
+    background-color: var(--soft-accent, #f0edff);
+}
+
+/* ---------------------------------------------------------
+   Expandable code container
+--------------------------------------------------------- */
+
+.workflow-step-content {
+    min-width: 0;
+}
+
+.workflow-code-panel {
+    position: relative;
+    margin: 10px 0 12px;
+
+    background-color: #f8f8fc;
+    border: 1px solid #e5e3f1;
+    border-radius: 10px;
+
+    overflow: hidden;
+    max-width: 100%;
+}
+
+/* Keep the code collapsed until the arrow is clicked */
+
+.workflow-code-panel[hidden] {
+    display: none;
+}
+
+/* SQL Query / Python Code / Analysis Code label */
+
+.workflow-code-label {
+    display: block;
+    padding: 12px 80px 12px 14px;
+
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #514b70;
+
+    background-color: #f1effb;
+    border-bottom: 1px solid #e5e3f1;
+}
+
+/* Copy button in the top-right corner */
+
+.workflow-copy-button {
+    position: absolute;
+    top: 7px;
+    right: 10px;
+
+    padding: 5px 10px;
+
+    background-color: #ffffff;
+    border: 1px solid #dfdced;
+    border-radius: 6px;
+
+    color: var(--accent, #5943d4);
+    font-size: 0.78rem;
+    font-weight: 500;
+
+    cursor: pointer;
+    transition: background-color 0.2s ease;
+}
+
+.workflow-copy-button:hover {
+    background-color: #e9e5ff;
+}
+
+/* Executed code display */
+
+/* Compact, scrollable workflow code display */
+
+.workflow-code-panel pre {
+    margin: 0;
+    padding: 10px 14px;
+
+    max-height: 160px;
+    overflow: auto;
+
+    background-color: #fafafe;
+    color: #282343;
+
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 0.80rem;
+    line-height: 1.5;
+
+    white-space: pre;
+    text-align: left;
+}
+
+.workflow-code-panel code {
+    font-family: inherit;
+    font-size: inherit;
+    background: transparent;
+    color: inherit;
+    padding: 0;
+}
+
+/* Keyboard accessibility */
+
+.workflow-code-toggle:focus-visible,
+.workflow-copy-button:focus-visible {
+    outline: 2px solid var(--accent, #5943d4);
+    outline-offset: 2px;
+}

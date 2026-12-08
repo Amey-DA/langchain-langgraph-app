@@ -166,15 +166,85 @@
                               {{ step.status }}
                             </span>
 
-                            <span class="workflow-time">
-                              {% if step.ms >= 1000 %}
-                                {{ "%.2f"|format(step.ms / 1000) }} s
-                              {% else %}
-                                {{ step.ms }} ms
-                              {% endif %}
-                            </span>
+                            <!-- Execution time and expandable code arrow. -->
+                            <div class="workflow-time-actions">
 
+                              <span class="workflow-time">
+                                {% if step.ms >= 1000 %}
+                                  {{ "%.2f"|format(step.ms / 1000) }} s
+                                {% else %}
+                                  {{ step.ms }} ms
+                                {% endif %}
+                              </span>
+
+                              {# Display an arrow only when executed code is available. #}
+                              {% if step.code %}
+
+                                <button type="button"
+                                        class="workflow-code-toggle"
+                                        data-step-toggle
+                                        aria-expanded="false"
+                                        aria-label="Toggle {{ step.name }} code"
+                                        title="View {{ step.name }} code">
+
+                                  <svg xmlns="http://www.w3.org/2000/svg"
+                                      width="16"
+                                      height="16"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      stroke-width="2"
+                                      stroke-linecap="round"
+                                      stroke-linejoin="round"
+                                      aria-hidden="true">
+
+                                    <polyline points="9 18 15 12 9 6"></polyline>
+
+                                  </svg>
+
+                                </button>
+
+                              {% endif %}
+
+                            </div>
                           </div>
+
+                            {# Expandable section containing successfully executed code. #}
+                            {% if step.code %}
+
+                              <div class="workflow-code-panel"
+                                  data-step-code
+                                  hidden>
+
+                                <!-- Display the type of code being viewed. -->
+                                <span class="workflow-code-label">
+
+                                  {% if step.name == "SQL" %}
+                                    SQL Query
+
+                                  {% elif step.name == "Analysis" %}
+                                    Analysis Code
+
+                                  {% else %}
+                                    Python Code
+
+                                  {% endif %}
+
+                                </span>
+
+                                <!-- Reuse the existing clipboard functionality. -->
+                                <button type="button"
+                                        class="workflow-copy-button"
+                                        data-copy>
+                                  Copy
+                                </button>
+
+                                <!-- Jinja escapes the code so it appears as plain text. -->
+                                <pre><code>{{ step.code }}</code></pre>
+
+                              </div>
+
+                            {% endif %}
 
                           <!-- Plain-language explanation of the operation. -->
                           <p class="workflow-description">
@@ -379,18 +449,6 @@
                       </section>
                     {% endfor %}
 
-                    {# 3. Generated SQL appears below the tables.
-                       Omitting "open" keeps this section collapsed by default. #}
-                    {% if message.sql_query %}
-                    <details class="result-details">
-                      <summary>Generated SQL</summary>
-                      <div class="sql-content">
-                        <button type="button" class="copy-sql" data-copy>Copy</button>
-                        <pre><code>{{ message.sql_query }}</code></pre>
-                      </div>
-                    </details>
-                    {% endif %}
-
                   </div>
                 </div>
               </article>
@@ -527,8 +585,6 @@
       if (!previous || !next) return;
 
       const range = panel.querySelector("[data-range]");
-      range.textContent =
-      `${data.first_row.toLocaleString()}–${data.last_row.toLocaleString()}`;
       const pageNumber = panel.querySelector("[data-page-number]");
       const error = panel.querySelector("[data-page-error]");
       const pageCount = Number(panel.dataset.pageCount);
@@ -598,6 +654,43 @@
       next.addEventListener("click", () => loadPage(currentPage + 1));
     });
 
+    // ---------------------------------------------------------
+// Expand or collapse the code belonging to a workflow node.
+// ---------------------------------------------------------
+
+document.querySelectorAll("[data-step-toggle]").forEach(button => {
+
+    button.addEventListener("click", () => {
+
+        // Find the specific workflow step that was clicked.
+        const step = button.closest(".workflow-step-content");
+
+        // Locate the code panel belonging to this step.
+        const panel = step.querySelector("[data-step-code]");
+
+        if (!panel) return;
+
+        // Check whether the code is currently expanded.
+        const isExpanded =
+            button.getAttribute("aria-expanded") === "true";
+
+        // Update the arrow's expanded state.
+        button.setAttribute(
+            "aria-expanded",
+            String(!isExpanded)
+        );
+
+        // Show or hide the code section.
+        panel.hidden = isExpanded;
+
+        // Update the tooltip.
+        button.title = isExpanded
+            ? "View code"
+            : "Hide code";
+    });
+
+});
+
     // Copy the SQL belonging to the answer whose Copy button was clicked.
     document.querySelectorAll("[data-copy]").forEach(button => {
       button.addEventListener("click", async () => {
@@ -615,7 +708,7 @@
           const selection = window.getSelection();
           selection.removeAllRanges();
           selection.addRange(range);
-          button.textContent = "SQL selected";
+          button.textContent = "Text selected";
         }
 
         setTimeout(() => {

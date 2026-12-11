@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 from datetime import datetime
 from io import BytesIO
@@ -75,26 +76,103 @@ def add_message(messages, message):
 # Result table helpers
 # ------------------------------------------------------------
 
+# These labels are shared by the browser and CSV export. The graph keeps
+# its original column names so calculations can still find their inputs.
+COLUMN_LABELS = {
+    "share_of_total_pct": "Share of Total",
+    "total_revenue": "Revenue",
+    "retailer_revenue": "Revenue",
+    "total_sales_quantity": "Total Quantity",
+    "country_name": "Country",
+}
+
+
+def column_key(column):
+    """Treat underscores, spaces and capitalization consistently."""
+    return re.sub(r"[\s_]+", "_", str(column).strip()).casefold()
+
+
+def display_label(column):
+    """Convert SQL names such as RETAILER_NAME into readable headings."""
+    key = column_key(column)
+    if key in COLUMN_LABELS:
+        return COLUMN_LABELS[key]
+    words = key.split("_")
+    return " ".join(word.upper() if word in {"id", "sku", "url", "iso"}
+                    else word.capitalize() for word in words)
+
+
+def prepare_columns(df):
+    """Order a display copy once, before pagination and downloads."""
+    visible = []
+    for position, column in enumerate(df.columns):
+        key = column_key(column)
+        if str(column).strip().casefold() == "__share_denominator":
+            continue
+        label = display_label(column)
+        # Use the label as a tie-breaker within each group. This keeps
+        # the layout stable when SQL returns columns in a different order.
+        if key == "rank":
+            group = 0
+        elif key.endswith(("_key", "_id", "_code")) or key in {"key", "id", "code"}:
+            group = 1
+        elif set(key.split("_")) & {"pct", "percent", "percentage", "share", "ratio", "margin", "rate", "growth", "deviation"}:
+            group = 4
+        elif key.endswith(("_name", "_type", "_year", "_month")) or key in {"year", "month", "quarter"}:
+            group = 2
+        elif pd.api.types.is_numeric_dtype(df.dtypes.iloc[position]) or key.endswith(
+            ("revenue", "quantity", "_amount", "_price", "_count")
+        ):
+            group = 3
+        else:
+            group = 2
+        visible.append((group, label, key, position))
+
+    positions = []
+    headers = []
+    used = set()
+    for _, label, key, position in sorted(visible):
+        # Keep distinct fields accessible if two aliases share a label.
+        base = label if label not in used else key.replace("_", " ").title()
+        header = base
+        suffix = 2
+        while header in used:
+            header = f"{base} ({suffix})"
+            suffix += 1
+        used.add(header)
+        headers.append(header)
+        positions.append(position)
+    return df.iloc[:, positions].copy(), headers
+
+
 def format_result_cell(column, value):
     """Format one browser cell while keeping the saved numeric value intact."""
     if pd.isna(value):
         return ""
 
-    if column == "share_of_total_pct":
+    key = column_key(column)
+    if key == "share_of_total_pct":
         if 0 < value < 0.01:
             return "<0.01%"
         if -0.01 < value < 0:
             return ">-0.01%"
         return f"{value:,.2f}%"
 
+    if pd.api.types.is_number(value):
+        if key == "revenue" or key.endswith("_revenue"):
+            return f"{value:,.2f}"
+        if key == "quantity" or key.endswith("_quantity"):
+            return f"{value:,}"
+
     return str(value)
+
 
 def make_table(title, df):
     """Attach a completed DataFrame to an answer and prepare its first page."""
 
     # Flask uses this view for pagination and CSV export.
     # The graph's original DataFrame still contains the denominator.
-    df = df.drop(columns=["__share_denominator"], errors="ignore")
+    df, headers = prepare_columns(df)
 
     row_count = len(df)
     browse_count = min(row_count, BROWSE_LIMIT)
@@ -103,16 +181,13 @@ def make_table(title, df):
         "id": uuid.uuid4().hex,
         "title": title,
         "df": df,
-        "columns": [
-            "Share of total" if column == "share_of_total_pct" else str(column)
-            for column in df.columns
-        ],
+        "columns": headers,
         "row_count": row_count,
         "browse_count": browse_count,
         "page_count": (browse_count + PAGE_SIZE - 1) // PAGE_SIZE,
         # Allow CSV downloads for every non-empty result table.
-        "can_export": row_count > 0,    
-            }
+        "can_export": row_count > 0,
+    }
 
     # The first page is included in the initial HTML. Later pages are
     # requested from Flask only when the user clicks Previous or Next.
@@ -339,6 +414,8 @@ def result_csv(table_id):
     table["df"].to_csv(
         buffer,
         index=False,
+        # Use the same headers as the screen and retain numeric precision.
+        header=table["columns"],
         encoding="utf-8-sig"
     )
 

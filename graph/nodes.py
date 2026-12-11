@@ -6,6 +6,7 @@ from contextlib import closing
 from decimal import Decimal
 
 import pandas as pd
+import numpy as np
 
 from app import llm, get_relevant_schema, get_sql_connection, BUSINESS_RULES_TEXT, VALUE_HINTS
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -574,12 +575,18 @@ def generate_python_code(
     requested_tables: list[dict] | None = None,
 ) -> str:
     """
-    Generate Pandas code based on the user's question
-    and the SQL query result.
+    Generate executable Pandas code according to the user's
+    question, SQL results and requested output tables.
+
+    Reuse existing SQL calculations wherever possible.
     """
 
+    # Collect information about the SQL result DataFrame.
     columns = list(df.columns)
     data_types = df.dtypes.astype(str).to_dict()
+
+    # Only send five sample records to the LLM.
+    # The generated code executes against the complete DataFrame.
     sample_data = df.head(5).to_dict(orient="records")
 
     system_prompt = f"""
@@ -599,7 +606,8 @@ RULES:
 3. Do not access files, databases, or networks.
 4. Do not use print statements.
 5. Assign the final DataFrame to a variable named result.
-6. Result must always be a Pandas DataFrame.
+6. Return a Pandas DataFrame unless multiple final tables
+   are explicitly requested.
 7. Return only executable Python code.
 8. Do not include Markdown code fences.
 9. Use the complete DataFrame, not just the sample.
@@ -610,17 +618,30 @@ RULES:
 14. Do not unnecessarily repeat SQL calculations.
 15. Do not modify the original df unnecessarily.
 16. Use df.copy() when additional transformations are needed.
-17. Your entire reply must be executable Python. The first character of your reply must be code. No sentences, no explanation, no markdown.
-18. The SQL query has already applied every filter, grouping, sorting and
-    join requested in the question. Never filter rows again by a value from
-    the question (such as a country or product name). If no additional
-    calculation is needed, use: result = df.copy()
-19. For a question that asks ONLY "how many" or for a count, return a small
-    summary DataFrame (one row per category with its count, or one row for a
-    single number). If the question also asks to show or list the rows, keep
-    the rows and do not replace them with counts. Never add a column that
-    holds the same value in every row.
-    
+17. The entire reply must contain executable Python code only.
+    Do not include explanations or introductory sentences.
+
+18. SQL has already applied the required source filters.
+    Do not unnecessarily repeat country, product, category
+    or other source filters.
+
+    Apply additional analytical filtering, grouping,
+    ranking or calculations only when required by the
+    question and output plan.
+
+    If no additional calculation is needed, use:
+    result = df.copy()
+
+19. For a question that asks only for a count, return a
+    small summary DataFrame.
+
+    If the question also asks to show individual records,
+    preserve the requested records.
+
+    Avoid unnecessary constant columns.
+    Preserve columns required for mathematical calculations,
+    including __share_denominator.
+
 REQUEST MODE: {request_mode}
 
 MODE-SPECIFIC INSTRUCTIONS:
@@ -635,7 +656,7 @@ For analysis mode:
 - Perform the specific analytical operation requested.
 - Reuse existing calculated columns wherever possible.
 - Do not repeat transformations already completed by SQL.
-- Return the DataFrame containing the required results.
+- Return the required analytical results.
 
 DATAFRAME INFORMATION:
 
@@ -650,48 +671,162 @@ SAMPLE DATA (first 5 rows):
 PREVIOUS EXECUTION ERROR:
 
 {previous_error if previous_error else "None. This is the first attempt."}
-If an error is shown, fix that specific problem.
 
+If an error is shown, correct that specific problem.
+Preserve calculations that were already correct.
 """
 
+    # --------------------------------------------------------
+    # Multiple result tables
+    # --------------------------------------------------------
+    # Used when the user requests more than one output.
+    # Example: Complete retailer breakdown and top 5 retailers.
+    # --------------------------------------------------------
+
     if requested_tables and len(requested_tables) > 1:
+
         system_prompt += (
             "\n\nMULTIPLE FINAL TABLES\n"
-            "For this request, the following output rules override the earlier "
-            "single-DataFrame rule. Assign a Python list of DataFrames to result. "
-            "Return exactly one DataFrame per plan entry, in the same order. "
-            "Each table must include the labels and measures requested for it. "
-            "For a ranking, include an explicit rank column and the ranked values. "
-            "When a shortlist comes from a full breakdown, calculate the measures "
-            "and ranks once on the full breakdown, then select the requested rows. "
-            "Keep the same percentages in both tables. A flag column alone does "
-            "not produce a separate shortlist. For other kinds of tables, use "
-            "the grouping and measures specified in each plan entry.\n\n"
+
+            "Assign a Python list of DataFrames to result. "
+
+            "Return exactly one DataFrame per requested table "
+            "in the same order as the supplied plan. "
+
+            "Each table must contain the labels and measures "
+            "requested for it. "
+
+            "For a ranked table, include an explicit rank column, "
+            "the unique entity key, readable entity name and "
+            "the original numerical measure. "
+
+            "When a shortlist comes from a complete breakdown, "
+            "calculate the measures once on the full breakdown "
+            "and reuse them when selecting the ranked records. "
+
+            "Preserve the same percentages and denominator "
+            "in every applicable result table. "
+
+            "A flag column alone does not produce a separate "
+            "ranked result table. "
+
+            "For other kinds of tables, follow the grouping "
+            "and measures specified in each plan entry.\n\n"
+
             "Requested tables:\n"
-            + json.dumps(requested_tables, ensure_ascii=False, indent=2)
+
+            + json.dumps(
+                requested_tables,
+                ensure_ascii=False,
+                indent=2,
+            )
         )
+
+    # --------------------------------------------------------
+    # Single ranked result table
+    # --------------------------------------------------------
 
     elif requested_tables and requested_tables[0].get("ranking"):
+
         system_prompt += (
             "\n\nSINGLE RANKED TABLE\n"
-            "Return one DataFrame assigned to result. Follow the requested "
-            "ranking direction, metric, scope, and limit. Include an explicit "
-            "rank column. For a percentage, preserve the requested denominator "
-            "before selecting the ranked rows.\n\n"
+
+            "Return one DataFrame assigned to result. "
+
+            "Follow the requested ranking direction, metric, "
+            "scope and limit. "
+
+            "Include an explicit rank column, unique entity key, "
+            "readable entity name and original numerical measure. "
+
+            "For percentage contributions, preserve the "
+            "original denominator before selecting ranked rows.\n\n"
+
             "Requested table:\n"
-            + json.dumps(requested_tables[0], ensure_ascii=False, indent=2)
+
+            + json.dumps(
+                requested_tables[0],
+                ensure_ascii=False,
+                indent=2,
+            )
         )
 
+    # Include the existing common percentage calculation rules.
     system_prompt += "\n\n" + SHARE_OF_TOTAL_RULES
 
-    response = invoke_tracked("pandas", llm, [
-        SystemMessage(content=system_prompt),
-        HumanMessage(content=question)
-    ])
+    # --------------------------------------------------------
+    # STEP 3C.1
+    # Mathematical calculation and preservation instructions.
+    # --------------------------------------------------------
 
+    system_prompt += """
+
+CALCULATION AND PERCENTAGE PRESERVATION RULES
+
+- Examine the existing DataFrame columns before performing
+  any mathematical calculation.
+
+- When share_of_total_pct already exists in the input
+  DataFrame, it contains the calculated percentage
+  on the 0–100 scale.
+
+- Preserve existing share_of_total_pct values exactly.
+
+- Never multiply an existing share_of_total_pct column
+  by 100 or divide it by 100.
+
+- Preserve the original __share_denominator column.
+
+- When a percentage contribution has not yet been
+  calculated, calculate it using the original measure
+  and the appropriate overall denominator.
+
+- Calculate the denominator before selecting ranked
+  records or applying a shortlist limit.
+
+- If the denominator is zero, return a null percentage.
+
+- When creating multiple tables from the same result,
+  calculate percentages only once and reuse the same
+  values in every applicable table.
+
+- When selecting a ranked shortlist, preserve the original
+  measure, percentage, denominator and unique entity key.
+
+- Apply ranking limits only after completing calculations
+  that require the entire eligible dataset.
+
+- Use the unique entity key as a secondary sorting column
+  when ranked entities have equal measure values.
+
+- Do not round calculated numerical values for presentation.
+  The application handles display formatting separately.
+
+- A repeated __share_denominator is valid and must be retained.
+
+- If a previous attempt failed mathematical validation,
+  correct the calculation using the supplied error details.
+
+Apply these rules to all entities, measures, ranking
+directions and ranking limits.
+"""
+
+    # Invoke the LLM using the existing usage tracker.
+    response = invoke_tracked(
+        "pandas",
+        llm,
+        [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=question),
+        ],
+    )
+
+    # Extract executable code from the LLM response.
     code = extract_code(response.content)
+
+    # Perform the existing Python security validation.
     validate_python(code)
-    
+
     return code
 
 def generate_analysis_code(
@@ -795,80 +930,403 @@ generated code to address that specific error.
 
     return code
 
+def validate_share_result(
+    frame: pd.DataFrame,
+    plan: dict,
+    source: pd.DataFrame | None = None,
+) -> None:
+    """
+    Validate share-of-total percentage calculations.
+
+    Independently calculate the expected percentage using
+    the original numerical measure and denominator.
+
+    Raise a ValueError when validation fails so that
+    the existing retry mechanism can correct the result.
+    """
+
+    # Standard column names used for percentage contributions.
+    pct = "share_of_total_pct"
+    den = "__share_denominator"
+
+    # Retrieve ranking metadata from the SQL planner.
+    ranking = plan.get("ranking") or {}
+
+    # Identify the original numerical measure.
+    metric = plan.get("share_metric") or ranking.get("metric")
+
+    # --------------------------------------------------------
+    # Step 1: Determine whether validation is required.
+    # --------------------------------------------------------
+
+    # Ordinary questions without percentage calculations
+    # can continue directly.
+    if pct not in frame and den not in frame:
+
+        if plan.get("share_metric") or metric == pct:
+            raise ValueError(
+                "Include share_of_total_pct and __share_denominator."
+            )
+
+        return
+
+    # Both columns are required for mathematical validation.
+    if pct not in frame or den not in frame:
+        raise ValueError(
+            "Keep both share_of_total_pct and "
+            "__share_denominator in the result."
+        )
+
+    # Empty results contain no percentages to validate.
+    if frame.empty:
+        return
+
+    print("\n[VALIDATION] Checking percentage calculations.")
+
+    # --------------------------------------------------------
+    # Step 2: Identify the underlying numerical measure.
+    # --------------------------------------------------------
+    # Example:
+    # revenue is the original measure.
+    # share_of_total_pct is the calculated percentage.
+    # --------------------------------------------------------
+
+    if not metric or metric == pct:
+
+        # Exclude identifiers, ranking columns and
+        # percentage-related columns.
+        excluded = {
+            pct,
+            den,
+            "rank",
+            ranking.get("key_column"),
+            ranking.get("name_column"),
+        }
+
+        # Find eligible numerical measure columns.
+        candidates = [
+            c for c in frame.columns
+            if c not in excluded
+            and not ID_COLUMN.search(str(c))
+            and not NON_ADDITIVE.search(str(c))
+            and pd.api.types.is_numeric_dtype(frame[c])
+        ]
+
+        # Avoid selecting an incorrect numerical measure
+        # when multiple possibilities exist.
+        if len(candidates) != 1:
+            raise ValueError(
+                "The share calculation requires one clearly "
+                "identified underlying numerical measure."
+            )
+
+        metric = candidates[0]
+
+    # Confirm that the numerical measure exists.
+    if metric not in frame or metric in {pct, den, "rank"}:
+        raise ValueError(
+            f"Missing or invalid share numerator: {metric}"
+        )
+
+    print(f"[VALIDATION] Underlying measure: {metric}")
+
+    # --------------------------------------------------------
+    # Step 3: Validate the denominator.
+    # --------------------------------------------------------
+
+    totals = pd.to_numeric(
+        frame[den],
+        errors="raise",
+    )
+
+    total = totals.iloc[0]
+
+    # A share of one overall total must have the same
+    # valid denominator across every record.
+    if (
+        totals.isna().any()
+        or totals.nunique() != 1
+        or not np.isfinite(total)
+    ):
+        raise ValueError(
+            "Expected a single valid overall denominator "
+            "for percentage contributions."
+        )
+
+    print(f"[VALIDATION] Overall denominator: {total:,.2f}")
+
+    # --------------------------------------------------------
+    # Step 4: Compare the denominator with the original input.
+    # --------------------------------------------------------
+    # This prevents Pandas from replacing the overall total
+    # with the subtotal of selected ranked records.
+    # --------------------------------------------------------
+
+    if source is not None and den in source and not source.empty:
+
+        original = pd.to_numeric(
+            source[den],
+            errors="raise",
+        )
+
+        if (
+            original.isna().any()
+            or original.nunique() != 1
+            or not np.isclose(
+                total,
+                original.iloc[0],
+                rtol=1e-12,
+                atol=1e-9,
+            )
+        ):
+            raise ValueError(
+                "The percentage denominator has changed. "
+                "Preserve the original denominator calculated "
+                "before ranking or shortlist selection."
+            )
+
+    # --------------------------------------------------------
+    # Step 5: Handle division by zero.
+    # --------------------------------------------------------
+
+    if total == 0:
+
+        if frame[pct].notna().any():
+            raise ValueError(
+                "The denominator is zero. "
+                "Return null percentages."
+            )
+
+        print("[VALIDATION] Zero denominator handled correctly.")
+
+        return
+
+    # --------------------------------------------------------
+    # Step 6: Retrieve the original measure values.
+    # --------------------------------------------------------
+
+    values = pd.to_numeric(
+        frame[metric],
+        errors="raise",
+    ).to_numpy(
+        dtype=float,
+        na_value=np.nan,
+    )
+
+    # Retrieve the percentages generated by SQL or Pandas.
+    actual = pd.to_numeric(
+        frame[pct],
+        errors="raise",
+    ).to_numpy(
+        dtype=float,
+        na_value=np.nan,
+    )
+
+    # --------------------------------------------------------
+    # Step 7: Independently calculate expected percentages.
+    # --------------------------------------------------------
+
+    expected = 100.0 * values / float(total)
+
+    # --------------------------------------------------------
+    # Step 8: Compare actual and expected percentages.
+    # --------------------------------------------------------
+    # Allow a small difference caused by rounding
+    # to two decimal places.
+    # --------------------------------------------------------
+
+    valid = np.isfinite(expected) & np.isclose(
+        actual,
+        expected,
+        rtol=0,
+        atol=0.005,
+    )
+
+    # If any percentage is incorrect, identify the first
+    # incorrect record and provide a meaningful error.
+    if not valid.all():
+
+        i = np.flatnonzero(~valid)[0]
+
+        raise ValueError(
+            f"Percentage validation failed at row {i + 1}. "
+            f"Measure: {metric}. "
+            f"Expected percentage: {expected[i]:.6f}%. "
+            f"Generated percentage: {actual[i]:.6f}%. "
+            "Preserve existing SQL percentages without "
+            "multiplying or dividing them by 100 again. "
+            "Use the original measure and denominator."
+        )
+
+    # All returned percentage calculations passed.
+    print(
+        f"[VALIDATION SUCCESS] "
+        f"Verified percentages for {len(frame):,} records."
+    )
+
 @trace_step("Python")
 def python_node(state: dict) -> dict:
     """
-    Execute Python code using the existing sandbox.
+    Execute generated Python code using the existing sandbox.
 
-    MODE 1: Initial Python processing using sql_result.
-    MODE 2: Analysis execution using analysis_code on python_result.
+    MODE 1:
+        Initial Python processing using sql_result.
+
+    MODE 2:
+        Execute additional analysis code using python_result.
+
+    Mathematical validation is performed before accepting
+    percentage contribution results.
     """
 
     try:
-        # Stop if Analysis Node failed to generate code
+
+        # ----------------------------------------------------
+        # Step 1: Retrieve the requested table information.
+        # ----------------------------------------------------
+
+        requested_tables = state.get("requested_tables") or []
+
+        multiple_tables = len(requested_tables) > 1
+
+        # Retrieve the first table's metadata for
+        # single-table processing.
+        single_plan = (
+            requested_tables[0]
+            if requested_tables
+            else {}
+        )
+
+        # ----------------------------------------------------
+        # Step 2: Stop when an earlier workflow step failed.
+        # ----------------------------------------------------
+
         if state.get("error") and not state.get("analysis_code"):
             return {}
 
-        # MODE 2: Execute analysis code
+        # ====================================================
+        # MODE 2: Execute code generated by the Analysis Node.
+        # ====================================================
+
         if state.get("analysis_code"):
 
+            # Use the original Python-processed DataFrame.
             df = state["python_result"]
+
+            # Retrieve the code generated by the Analysis Node.
             code = state["analysis_code"]
 
             if df is None:
                 raise ValueError(
-                    "No original processed DataFrame available for analysis."
+                    "No original processed DataFrame "
+                    "available for analysis."
                 )
 
             print("\n[ANALYSIS EXECUTION]")
             print(code)
 
-            result_df, error = run_python_on_dataframe(df, code)
+            # Execute analysis code using the existing sandbox.
+            result_df, error = run_python_on_dataframe(
+                df,
+                code,
+            )
 
+            # Handle sandbox execution errors.
             if error:
                 raise RuntimeError(error)
 
+            # Confirm that analysis returned a DataFrame.
             if not isinstance(result_df, pd.DataFrame):
                 raise TypeError(
-                    "Analysis execution must return a Pandas DataFrame."
+                    "Analysis execution must return "
+                    "a Pandas DataFrame."
                 )
 
-            print(
-                f"\n[ANALYSIS SUCCESS] Generated {len(result_df)} result rows."
+            # ------------------------------------------------
+            # STEP 3C: Validate the analysis result.
+            # ------------------------------------------------
+
+            validate_share_result(
+                frame=result_df,
+                plan=single_plan,
+                source=df,
             )
 
+            print(
+                f"\n[ANALYSIS SUCCESS] "
+                f"Generated {len(result_df):,} result rows."
+            )
+
+            # Store the validated analysis result.
+            # Clear analysis_code after successful execution.
             return {
                 "analysis_result": result_df,
                 "analysis_code": "",
-                "error": None
+                "error": None,
             }
 
-        # MODE 1: Initial Python processing (up to 3 attempts)
+        # ====================================================
+        # MODE 1: Initial Python processing.
+        # ====================================================
+
+        # Retrieve the complete SQL query result.
         df = state["sql_result"]
 
         if df is None:
-            raise ValueError("No SQL result available for Python processing.")
+            raise ValueError(
+                "No SQL result available for Python processing."
+            )
 
-        requested_tables = state.get("requested_tables") or []
-        multiple_tables = len(requested_tables) > 1
+        # ----------------------------------------------------
+        # Step 3: Skip generated Pandas code when SQL has
+        # already prepared the requested result.
+        # ----------------------------------------------------
 
-        # A single SQL-ready result can still skip Pandas.
-        # Multiple outputs need to be assembled before Flask can display them.
-        if not state.get("analysis_required", False) and not multiple_tables:
+        if (
+            not state.get("analysis_required", False)
+            and not multiple_tables
+        ):
 
-            print("\n[PYTHON SKIPPED] No calculation needed: using the SQL result as is.")
+            # -----------------------------------------------
+            # STEP 3C: Validate SQL-generated percentages.
+            # This is a local Python calculation.
+            # It requires no additional LLM call.
+            # -----------------------------------------------
+
+            validate_share_result(
+                frame=df,
+                plan=single_plan,
+            )
+
+            print(
+                "\n[PYTHON SKIPPED] No calculation needed: "
+                "using the SQL result as is."
+            )
+
             return {
                 "python_code": "",
                 "python_result": df.copy(),
-                "error": None
+                "error": None,
             }
+
+        # ----------------------------------------------------
+        # Step 4: Initialize the existing retry mechanism.
+        # ----------------------------------------------------
 
         last_error = None
 
+        # Allow up to three attempts for Python generation,
+        # execution and mathematical validation.
         for attempt in range(1, 4):
+
             code = None
 
             try:
+
+                # --------------------------------------------
+                # Step 5: Generate Pandas code using the LLM.
+                # --------------------------------------------
+
                 code = generate_python_code(
                     question=state["question"],
                     df=df,
@@ -876,86 +1334,248 @@ def python_node(state: dict) -> dict:
                     previous_error=last_error,
                     requested_tables=requested_tables,
                 )
-                print(f"\n[GENERATED PYTHON CODE, attempt {attempt}]")
+
+                print(
+                    f"\n[GENERATED PYTHON CODE, "
+                    f"attempt {attempt}]"
+                )
+
                 print(code)
 
+                # ============================================
+                # CASE A: Multiple final result tables.
+                # ============================================
+
                 if multiple_tables:
+
+                    # Execute the generated code and retrieve
+                    # all requested result DataFrames.
                     frames, error = run_python_on_dataframe(
                         df,
                         code,
                         expected_tables=len(requested_tables),
                     )
 
+                    # Handle sandbox execution errors.
                     if error:
                         raise RuntimeError(error)
 
+                    # Ensure multiple DataFrames were returned.
+                    if not isinstance(frames, (list, tuple)):
+                        raise TypeError(
+                            "Multiple result tables must be "
+                            "returned as a list of DataFrames."
+                        )
+
+                    # Confirm that all requested tables exist.
+                    if len(frames) != len(requested_tables):
+                        raise ValueError(
+                            "The number of generated tables "
+                            "does not match the number of "
+                            "requested tables."
+                        )
+
+                    # Store completed result tables.
                     final_tables = []
-                    for spec, frame in zip(requested_tables, frames):
+
+                    # Match every generated DataFrame with
+                    # its corresponding planned table.
+                    for spec, frame in zip(
+                        requested_tables,
+                        frames,
+                    ):
+
+                        # Confirm that every result is a DataFrame.
+                        if not isinstance(frame, pd.DataFrame):
+                            raise TypeError(
+                                "Each result must be "
+                                "a Pandas DataFrame."
+                            )
+
+                        print(
+                            f"\n[VALIDATING TABLE] "
+                            f"{spec['title']}"
+                        )
+
+                        # ------------------------------------
+                        # STEP 3C: Validate every result table.
+                        # ------------------------------------
+                        # A failure will trigger the existing
+                        # Python retry mechanism.
+                        # ------------------------------------
+
+                        validate_share_result(
+                            frame=frame,
+                            plan=spec,
+                            source=df,
+                        )
+
+                        # Accept the result after validation.
                         final_tables.append({
                             "title": spec["title"],
                             "df": frame,
                         })
-                        print(f"[FINAL TABLE] {spec['title']}: {len(frame)} rows")
 
+                        print(
+                            f"[FINAL TABLE] "
+                            f"{spec['title']}: "
+                            f"{len(frame):,} rows"
+                        )
+
+                    # Return only after every table has passed.
                     return {
                         "python_code": code,
-                        # Existing downstream code reads one primary DataFrame.
+
+                        # Maintain compatibility with nodes
+                        # expecting a primary DataFrame.
                         "python_result": frames[0],
-                        # Flask receives every requested output here.
+
+                        # Flask receives all completed tables.
                         "final_tables": final_tables,
+
                         "error": None,
                     }
-                
-                result_df, error = run_python_on_dataframe(df, code)
+
+                # ============================================
+                # CASE B: Single final result table.
+                # ============================================
+
+                # Execute generated Pandas code.
+                result_df, error = run_python_on_dataframe(
+                    df,
+                    code,
+                )
+
+                # Handle sandbox execution errors.
                 if error:
                     raise RuntimeError(error)
+
+                # Confirm that a DataFrame was returned.
                 if not isinstance(result_df, pd.DataFrame):
-                    raise TypeError("Result must be a Pandas DataFrame.")
-                
+                    raise TypeError(
+                        "Result must be a Pandas DataFrame."
+                    )
+
+                # --------------------------------------------
+                # STEP 3C: Validate single-table calculations.
+                # --------------------------------------------
+
+                validate_share_result(
+                    frame=result_df,
+                    plan=single_plan,
+                    source=df,
+                )
+
+                # --------------------------------------------
+                # Step 6: Existing constant-column validation.
+                # --------------------------------------------
+                # Preserve the denominator because it can
+                # legitimately repeat across every record.
+                # --------------------------------------------
+
                 if len(result_df) > 1:
+
                     constant = [
                         c for c in result_df.columns
                         if c not in df.columns
-                        and c != "__share_denominator"
-                        and result_df[c].nunique(dropna=False) == 1
+                        and c not in {
+                            "__share_denominator",
+                            "share_of_total_pct",
+                        }
+                        and result_df[c].nunique(
+                            dropna=False
+                        ) == 1
                     ]
+
                     if constant:
                         raise RuntimeError(
-                            f"Column(s) {constant} hold the same value in every row. "
-                            "Remove them and keep the original rows and columns."
+                            f"Column(s) {constant} hold the "
+                            "same value in every row. "
+                            "Remove unnecessary constant columns "
+                            "and preserve the requested records."
                         )
+
+                # --------------------------------------------
+                # Step 7: Existing empty-result validation.
+                # --------------------------------------------
+
                 if result_df.empty and not df.empty:
                     raise RuntimeError(
-                        f"The code returned 0 rows from {len(df)} input rows. "
-                        "The SQL query already applied every filter in the "
-                        "question, so do not filter rows again. Return the "
-                        "rows unchanged unless a calculation is requested."
+                        f"The code returned 0 rows from "
+                        f"{len(df)} input rows. "
+                        "Check whether the generated code "
+                        "unnecessarily applied additional filters. "
+                        "Preserve the requested records."
                     )
+
+                # All validation checks passed.
+                # Exit the retry loop.
                 break
 
             except Exception as e:
+
+                # --------------------------------------------
+                # Step 8: Capture execution or validation errors.
+                # --------------------------------------------
+                # Send the error and failing code back to the
+                # Python generation model on its next attempt.
+                # --------------------------------------------
+
                 last_error = str(e) + (
-                    f"\nThe failing code was:\n{code}" if code else ""
+                    f"\nThe failing code was:\n{code}"
+                    if code
+                    else ""
                 )
-                print(f"\n[PYTHON ATTEMPT {attempt} FAILED] {e}")
+
+                print(
+                    f"\n[PYTHON ATTEMPT {attempt} FAILED] {e}"
+                )
+
+                # Retry only when another attempt is available.
+                if attempt < 3:
+                    print(
+                        "[PYTHON RETRY] Regenerating code "
+                        "using the previous error."
+                    )
+
         else:
+
+            # All three attempts failed.
+            # Stop processing the incorrect result.
             raise RuntimeError(
-                f"Python step failed after 3 attempts. Last error: {last_error}"
+                "Python step failed after 3 attempts. "
+                f"Last error: {last_error}"
             )
 
-        print(f"\n[PYTHON SUCCESS] Processed {len(result_df)} rows.")
+        # ----------------------------------------------------
+        # Step 9: Successful single-table processing.
+        # ----------------------------------------------------
+
+        print(
+            f"\n[PYTHON SUCCESS] "
+            f"Processed {len(result_df):,} rows."
+        )
 
         return {
             "python_code": code,
             "python_result": result_df,
-            "error": None
+            "error": None,
         }
 
     except Exception as error:
 
+        # ----------------------------------------------------
+        # Step 10: Return the error to LangGraph.
+        # ----------------------------------------------------
+        # The existing conditional router determines the
+        # next workflow step.
+        # ----------------------------------------------------
+
         print(f"\n[PYTHON ERROR] {error}")
 
-        return {"error": str(error)}
+        return {
+            "error": str(error),
+        }
 
 @trace_step("Analysis")
 def analysis_node(state: dict) -> dict:
@@ -1231,6 +1851,48 @@ def build_ranked_facts(
     if df.empty or not df.columns.is_unique:
         return None
 
+        # --------------------------------------------------------
+    # Step 3A: Resolve the underlying percentage measure.
+    # --------------------------------------------------------
+
+    # Sometimes the planner selects the calculated percentage
+    # as the ranking metric instead of its original measure.
+    if metric == "share_of_total_pct":
+
+        # Exclude identifiers, ranking columns and internal
+        # calculation fields from possible measures.
+        excluded = {
+            key,
+            name,
+            "rank",
+            "share_of_total_pct",
+            "__share_denominator",
+        }
+
+        # Identify possible numeric measures dynamically.
+        candidates = [
+            col
+            for col in df.select_dtypes(include="number").columns
+            if col not in excluded
+            and not ID_COLUMN.search(str(col))
+            and not NON_ADDITIVE.search(str(col))
+        ]
+
+        # Correct the metric only when one possible measure exists.
+        # Multiple candidates require explicit planner clarification.
+        if len(candidates) != 1:
+            raise ValueError(
+                "Cannot identify the measure behind "
+                "the percentage contribution."
+            )
+
+        # Use the original numeric measure for validation.
+        metric = candidates[0]
+
+        print(
+            f"[FACTS] Resolved percentage metric to: {metric}"
+        )
+
     # Step 4: Ensure all required columns are available.
     required = [key, name, metric, "rank"]
 
@@ -1281,14 +1943,45 @@ def build_ranked_facts(
     # Example: total_quantity becomes total quantity.
     label = metric.replace("_", " ")
 
-    # Step 9: Prepare basic ranking facts.
+    # Step 9: Prepare ranking facts and describe the visible table.
+
+    limit = ranking.get("limit")
+
     lines = [
         f"Ranking direction: {direction}.",
-        f"Ranked entries shown: {len(df)}.",
-        f"Rank 1: {ordered.at[0, name]}.",
+        f"Ranking measure: {label}.",
+        f"Number of ranked entries available: {len(df)}.",
+        f"Rank 1 entity: {ordered.at[0, name]}.",
         f"Rank 1 {label}: {fmt_value(values.iloc[0])}.",
-        "Currency is unspecified. Omit currency symbols.",
+        "The application displays the ranked result table "
+        "directly below the written answer.",
+        "Currency is unspecified. Write amounts without "
+        "currency symbols.",
     ]
+
+    # Confirm whether the requested ranking is complete.
+    if limit is not None and len(df) == limit:
+
+        lines.append(
+            f"All {limit} requested ranked entries are available "
+            "in the result table."
+        )
+
+    # Include a small ranked shortlist for additional context.
+    # This prevents the model from assuming other entries are missing.
+    if len(df) <= 10:
+
+        lines.append("Ranked entries:")
+
+        for position in range(len(ordered)):
+
+            entity = ordered.at[position, name]
+            value = fmt_value(values.iloc[position])
+
+            lines.append(
+                f"Rank {position + 1}: {entity}, "
+                f"{label} = {value}"
+            )
 
     # Step 10: Handle percentage contribution questions.
     if "share_of_total_pct" in df.columns:
@@ -1514,64 +2207,245 @@ def final_response_node(state: dict) -> dict:
             }
 
         system_prompt = """
-You write answers for the GoSales data assistant. The user can see the
-result tables directly below your answer. Write in plain business language.
+You write answers for the GoSales data assistant.
 
-ANSWER THE QUESTION
-- Lead with what the user asked for. A simple question usually needs one
-  or two sentences. For a question with several parts, address each part.
-- For a count, state what was counted. Treat a record count as an entity
-  count only when each record represents one distinct entity.
-- For a ranking, name the first-ranked item and its value. Use wording
-  that matches the measure and direction: "most common retailer type",
-  "highest revenue", or "lowest sales quantity".
-- When the visible table lists the ranked items, summarize the main finding
-  in prose. Repeat the full list only if the user asks for it in the answer.
+The application displays the completed result tables directly
+below your written answer.
 
-HANDLE SHARES AND PERCENTAGES
-- For a share-of-total question, start with the overall total and its
-  scope when the current results supply a verified denominator. Then answer
-  the question. For a ranked share, name the leader and its percentage.
-- If the verified total is unavailable, lead directly with the supplied
-  share. Never reconstruct a total from rounded percentages.
-- Use the share calculated by SQL or Pandas for the requested measure.
-  Values named share_of_total_pct are already on the 0–100 scale:
-  1.55 means 1.55%. Do not multiply them by 100 again.
-- Preserve the comparison group, including filters such as country or
-  period. A share of revenue and a share of the retailer count answer
-  different questions. If the scope is unclear, avoid claiming a wider one.
-- A shortlist subtotal covers only the selected items. Mention their
-  combined share only when the application supplies it as a calculated fact.
+Write clear, concise answers in everyday business language.
+Answer the user's actual question using the supplied results.
 
-GROUND EVERY CLAIM
-- Use only facts and values supplied for the current question. Mention
-  the number of entities behind a total only when the results establish
-  that count for the same group.
-- A full breakdown and its shortlist can contain the same entities.
-  Never add counts or totals across overlapping tables.
-- Keep rankings within their scope. Fifth in a top-five list means
-  fifth highest. It does not establish the lowest performer overall.
-- Include comparisons, averages, or extremes when they help answer the
-  question. Avoid guessing causes. If a user-supplied assumption was
-  used in the calculation, mention it briefly.
-- Describe the group covered by the query in plain language. For example,
-  say "Canadian retailers in GoSales" for retailers filtered by home country.
-  Use "market" or "market share" only when the data covers the whole market.
-- For a simple ranked-share question with a visible table, use two sentences.
-  First state the overall total and who it covers. Then give the shortlist's
-  combined share and the leader's name and share, when supplied.
-  End there. Mention each percentage once.
+GENERAL RESPONSE RULES
 
-FORMAT FOR THE READER
-- Use business terms. Say "revenue" for revenue and "units" or "sales
-  quantity" for quantity. Use a currency symbol only when the supplied
-  data identifies the currency.
-- Use thousands separators and normally round to at most two decimal
-  places. If a small positive percentage would round to 0.00%, say
-  "less than 0.01%".
-- Use bold sparingly for key values or names. Use bullets only when they
-  improve readability. Omit fixed headings, Markdown tables, code fences,
-  and instructions about pagination or downloads.
+- Lead with the most relevant information requested by the user.
+
+- For a simple question requesting a single value, answer in
+  one clear sentence.
+
+- For questions containing multiple requirements, address
+  every requested requirement.
+
+- Choose wording that matches the measure being discussed.
+  For example, use "highest revenue", "lowest sales quantity",
+  "most common category" or "largest percentage contribution".
+
+- Include comparisons, averages, trends and additional insights
+  only when requested or necessary to answer the question.
+
+- If the user supplied an assumption used in the calculation,
+  mention it briefly.
+
+- Avoid fixed headings and unnecessary introductory statements.
+
+
+RANKING QUESTIONS
+
+Choose the applicable ranking rule below.
+
+Percentage contribution rankings take priority over ordinary
+ranking instructions.
+
+
+1. ORDINARY RANKINGS
+
+Apply these instructions when the user requests a top or
+bottom ranking without percentage contributions or other
+additional analytical requirements.
+
+- Write a maximum of two short sentences.
+
+- Identify the first-ranked entity and its corresponding
+  measure and value.
+
+- Use the correct ranking direction.
+
+- When the application confirms that the complete requested
+  ranking is available, mention that it is shown in the
+  table below.
+
+- Avoid repeating individual ranked entries already displayed
+  in the result table.
+
+
+2. PERCENTAGE CONTRIBUTION RANKINGS
+
+Apply these instructions whenever the user requests a ranking
+based on percentage contribution or share of a total.
+
+These instructions override the ordinary ranking sentence limit.
+
+Include ALL of the following information whenever supplied
+by the application:
+
+- The overall total and the group it represents.
+
+- The combined measure of the selected ranked entities.
+
+- The combined percentage contribution of those entities
+  towards the overall total.
+
+- The first-ranked entity and its individual percentage
+  contribution.
+
+- The first-ranked entity's measure value when relevant
+  and available.
+
+Present the information in this order:
+
+1. State the overall total and its scope.
+
+2. State the combined value and percentage contribution
+   of the selected ranked entities.
+
+3. Identify the first-ranked entity and its individual
+   contribution.
+
+4. Briefly refer to the completed result table or tables
+   when their availability is confirmed.
+
+Use up to four concise sentences when necessary.
+
+Every supplied overall total, combined value, combined share
+and first-ranked share must be included in the answer.
+
+When any of these facts are unavailable, omit that particular
+fact and continue with the available information.
+
+Apply these rules to all entities, measures, ranking directions,
+ranking limits, filters and time periods.
+
+
+3. RANKINGS WITH ADDITIONAL REQUIREMENTS
+
+- Address every additional calculation or comparison requested
+  by the user.
+
+- If the user asks for the rank of a specific entity, prioritize
+  that entity's rank and corresponding value.
+
+- For rankings within groups, preserve each group's scope.
+
+- When the user requests both a complete breakdown and a
+  ranked shortlist, briefly acknowledge both outputs.
+
+- Avoid repeating complete result tables in the written answer.
+
+
+PERCENTAGES AND MATHEMATICAL ACCURACY
+
+- Use numerical values supplied by the application.
+
+- Never independently calculate totals, percentages, ratios,
+  differences, averages or estimated values.
+
+- Never reconstruct missing amounts from rounded percentages.
+
+- Use the percentage calculated by SQL or Pandas.
+
+- Values named share_of_total_pct are already expressed
+  on a 0–100 scale. A value of 1.55 represents 1.55%.
+
+- Preserve the original denominator and comparison group
+  used for each percentage.
+
+- Respect all filters, including country, product category,
+  customer group and time period.
+
+- Distinguish between the overall total and the subtotal
+  of selected records.
+
+- A combined percentage may be reported only when explicitly
+  supplied as a calculated fact by the application.
+
+- When a complete breakdown and its shortlist contain
+  overlapping records, never add their totals or counts together.
+
+- Never treat a statistical average as a combined percentage.
+
+- Never substitute a percentage of record count for a
+  percentage of revenue, quantity or another measure.
+
+- If a denominator is unavailable or unclear, report only
+  the supplied percentage within its confirmed scope.
+
+
+RESULT TABLE AWARENESS
+
+- The user can inspect the completed result tables directly
+  below the written answer.
+
+- Requests containing words such as "show", "list", "display"
+  or "give me" are fulfilled by the visible result tables.
+
+- Avoid reproducing complete rankings as bullet points,
+  numbered lists, paragraphs or Markdown tables.
+
+- The facts supplied to you may contain selected examples
+  or summaries of the records displayed in the tables.
+
+- Never conclude that records are missing simply because
+  their individual details are absent from the supplied facts.
+
+- Never claim that additional records are unavailable unless
+  explicitly confirmed by the application.
+
+- Mention that a complete requested ranking is available
+  only when the application confirms its completeness.
+
+- When multiple result tables are available, refer to them
+  in plural where appropriate.
+
+- Keep ranking statements within their actual scope.
+  The fifth entry in a top-five ranking represents the
+  fifth-highest entry within that ranking.
+
+
+FACTUAL ACCURACY
+
+- Use only facts supplied for the current question.
+
+- Avoid inventing explanations, assumptions or business causes.
+
+- Treat a record count as an entity count only when each
+  record represents one distinct entity.
+
+- Describe the actual group covered by the query.
+
+- Use terms such as "market" or "market share" only when
+  the supplied results establish that the entire market
+  is represented.
+
+- Never invent currency symbols or currency codes.
+
+- GoSales revenue has an unspecified currency by default.
+  Display revenue amounts as plain numbers unless the
+  supplied results explicitly identify the currency.
+
+
+FORMATTING
+
+- Use simple business language that is easy to understand.
+
+- Refer to sales quantity as "units" or "sales quantity".
+
+- Use thousands separators for large numbers.
+
+- Round numerical values to a maximum of two decimal places
+  for display unless greater precision is requested.
+
+- For a small positive percentage that would round to
+  0.00%, use "less than 0.01%".
+
+- Use bold formatting sparingly for important names,
+  totals and percentages.
+
+- Use bullets only when they improve readability.
+
+- Avoid repeating the same information.
+
+- Never include Markdown tables, code fences, SQL queries,
+  technical column names, pagination instructions or
+  download instructions in the written answer.
 """.strip()
 
         data_context = "\n\n".join(sections)
@@ -1583,9 +2457,9 @@ FORMAT FOR THE READER
         # # Print the exact messages used by the answer call during local testing.
         # print("\n[ANSWER SYSTEM PROMPT]")
         # print(system_prompt)
-        # print("\n[ANSWER HUMAN PROMPT]")
-        # print(human_prompt)
-        # print("[END ANSWER INPUT]\n")
+        print("\n[ANSWER HUMAN PROMPT]")
+        print(human_prompt)
+        print("[END ANSWER INPUT]\n")
         # Use the existing tracked answer call for both single- and
         # multi-table questions.
         response = invoke_tracked("answer", llm, [

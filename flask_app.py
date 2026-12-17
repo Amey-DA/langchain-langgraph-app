@@ -306,6 +306,10 @@ def home():
 
     question = request.form.get("question", "").strip()
 
+    partial = request.headers.get("X-Chat-Request") == "turn"
+    if partial and (not question or len(question) > 2000):
+        return jsonify(error="Enter a question of up to 2000 characters."), 400
+
     if not question:
         return redirect(url_for("home"))
 
@@ -318,11 +322,11 @@ def home():
         })
         return redirect(url_for("home"))
 
-    add_message(messages, {
+    user_message = {
         "role": "user",
         "timestamp": now(),
         "content": question,
-    })
+    }
 
     try:
         # Import on submission so opening the chat page does not initialize
@@ -331,7 +335,7 @@ def home():
 
         result = run_question(question)
 
-        add_message(messages, {
+        answer = {
             "role": "assistant",
             "timestamp": now(),
             "content": result.get("final_response", ""),
@@ -342,13 +346,13 @@ def home():
             # Execution history for this specific answer.
             "trace": result.get("trace"),
             "error": result.get("error"),
-        })
+        }
 
     except Exception:
         # Record the detailed exception in the Flask console.
         app.logger.exception("Unable to process the analytics question")
 
-        add_message(messages, {
+        answer = {
             "role": "assistant",
             "timestamp": now(),
             "content": (
@@ -356,7 +360,17 @@ def home():
                 "Please check the Flask console for details."
             ),
             "tables": [],
-        })
+        }
+
+    turn = [user_message, answer]
+    if partial:
+        html = render_template("_messages.html", messages=turn)
+
+    for message in turn:
+        add_message(messages, message)
+
+    if partial:
+        return jsonify(html=html, history_limit=MAX_MESSAGES)
 
     # Redirect after POST so refreshing the page does not rerun the question.
     return redirect(url_for("home"))

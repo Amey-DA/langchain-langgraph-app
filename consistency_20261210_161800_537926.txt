@@ -1,0 +1,375 @@
+
+Q1 — Show the top 5 retailers by revenue.
+
+Q1 run 1
+LLM calls: 2
+SQL: WITH RetailerRevenue AS (
+    SELECT r.RETAILER_KEY,
+           r.RETAILER_NAME,
+           SUM(s.SALES_QUANTITY * s.UNIT_SALE_PRICE) AS revenue
+    FROM dbo.FCT_SALES s
+    JOIN dbo.DM_RETAILER r ON s.RETAILER_KEY = r.RETAILER_KEY
+    GROUP BY r.RETAILER_KEY, r.RETAILER_NAME
+),
+Ranked AS (
+    SELECT *,
+           ROW_NUMBER() OVER (ORDER BY revenue DESC, RETAILER_KEY) AS rank
+    FROM RetailerRevenue
+)
+SELECT RETAILER_KEY,
+       RETAILER_NAME,
+       revenue,
+       rank
+FROM Ranked
+WHERE rank <= 5
+ORDER BY rank;
+Summary: The top retailer is **Grand choix** with revenue of 72,704,918.07.  
+The complete top‑5 ranking is shown in the table below.
+Top 5 retailers by revenue 5 ['RETAILER_KEY', 'RETAILER_NAME', 'revenue', 'rank']
+Comparison baseline
+Q1 run 1 (4.03s) PASS
+
+Q1 run 2
+LLM calls: 2
+SQL: WITH RetailerRevenue AS (
+    SELECT r.RETAILER_KEY,
+           r.RETAILER_NAME,
+           SUM(s.SALES_QUANTITY * s.UNIT_SALE_PRICE) AS revenue
+    FROM dbo.FCT_SALES s
+    JOIN dbo.DM_RETAILER r ON s.RETAILER_KEY = r.RETAILER_KEY
+    GROUP BY r.RETAILER_KEY, r.RETAILER_NAME
+),
+RankedRetailer AS (
+    SELECT *,
+           ROW_NUMBER() OVER (ORDER BY revenue DESC, RETAILER_KEY) AS rank
+    FROM RetailerRevenue
+)
+SELECT RETAILER_KEY,
+       RETAILER_NAME,
+       revenue,
+       rank
+FROM RankedRetailer
+WHERE rank <= 5
+ORDER BY rank;
+Summary: The top retailer is **Grand choix** with revenue of 72,704,918.07. The complete top‑5 ranking is shown in the table below.
+Top 5 retailers by revenue 5 ['RETAILER_KEY', 'RETAILER_NAME', 'revenue', 'rank']
+Q1 run 2 (50.56s) PASS
+
+Q1 run 3
+LLM calls: 2
+SQL: WITH RevenueByRetailer AS (
+    SELECT r.RETAILER_KEY,
+           r.RETAILER_NAME,
+           SUM(s.SALES_QUANTITY * s.UNIT_SALE_PRICE) AS revenue
+    FROM dbo.FCT_SALES s
+    JOIN dbo.DM_RETAILER r ON s.RETAILER_KEY = r.RETAILER_KEY
+    GROUP BY r.RETAILER_KEY, r.RETAILER_NAME
+),
+Ranked AS (
+    SELECT *, ROW_NUMBER() OVER (ORDER BY revenue DESC, RETAILER_KEY) AS rank
+    FROM RevenueByRetailer
+)
+SELECT RETAILER_KEY,
+       RETAILER_NAME,
+       revenue,
+       rank
+FROM Ranked
+WHERE rank <= 5
+ORDER BY rank;
+Summary: The top retailer is **Grand choix** with revenue of 72,704,918.07. The full top‑5 ranking is shown in the table below.
+Top 5 retailers by revenue 5 ['RETAILER_KEY', 'RETAILER_NAME', 'revenue', 'rank']
+Q1 run 3 (53.04s) PASS
+
+Q2 — Show only the top 5 retailers in Canada by their share of revenue among Canadian retailers.
+
+Q2 run 1
+LLM calls: 2
+SQL: WITH RetailerRev AS (
+    SELECT r.RETAILER_KEY,
+           r.RETAILER_NAME,
+           SUM(s.SALES_QUANTITY * s.UNIT_SALE_PRICE) AS revenue
+    FROM dbo.FCT_SALES s
+    JOIN dbo.DM_RETAILER r ON s.RETAILER_KEY = r.RETAILER_KEY
+    JOIN dbo.DM_COUNTRY c ON r.RETAILER_COUNTRY_CODE = c.COUNTRY_CODE
+    WHERE c.COUNTRY = 'Canada'
+    GROUP BY r.RETAILER_KEY, r.RETAILER_NAME
+),
+TotalRev AS (
+    SELECT SUM(revenue) AS total_revenue FROM RetailerRev
+),
+Ranked AS (
+    SELECT rr.RETAILER_KEY,
+           rr.RETAILER_NAME,
+           rr.revenue,
+           100.0 * rr.revenue / NULLIF(tr.total_revenue, 0) AS share_of_total_pct,
+           tr.total_revenue AS __share_denominator,
+           ROW_NUMBER() OVER (ORDER BY rr.revenue DESC, rr.RETAILER_KEY) AS rank
+    FROM RetailerRev rr
+    CROSS JOIN TotalRev tr
+)
+SELECT RETAILER_KEY,
+       RETAILER_NAME,
+       revenue,
+       share_of_total_pct,
+       __share_denominator,
+       rank
+FROM Ranked
+WHERE rank <= 5
+ORDER BY rank;
+Summary: The total revenue for Canadian retailers is **287,574,015.42**.  
+The top five retailers together generate **136,499,220.81**, which is **47.47%** of that total.  
+The leading retailer is **VIP Department Stores**, accounting for **17.69%** of revenue with **50,862,063.60**.  
+The complete top‑5 ranking is shown in the table below.
+Top 5 retailers in Canada by share of revenue among Canadian retailers 5 ['RETAILER_KEY', 'RETAILER_NAME', 'revenue', 'share_of_total_pct', '__share_denominator', 'rank']
+Comparison baseline
+Q2 run 1 (58.05s) PASS
+
+Q2 run 2
+LLM calls: 2
+SQL: WITH RetailerRevenue AS (
+    SELECT r.RETAILER_KEY,
+           r.RETAILER_NAME,
+           SUM(s.SALES_QUANTITY * s.UNIT_SALE_PRICE) AS revenue
+    FROM dbo.FCT_SALES s
+    JOIN dbo.DM_RETAILER r ON s.RETAILER_KEY = r.RETAILER_KEY
+    JOIN dbo.DM_COUNTRY c ON r.RETAILER_COUNTRY_CODE = c.COUNTRY_CODE
+    WHERE c.COUNTRY = 'Canada'
+    GROUP BY r.RETAILER_KEY, r.RETAILER_NAME
+),
+TotalRevenue AS (
+    SELECT SUM(revenue) AS total_revenue
+    FROM RetailerRevenue
+),
+Ranked AS (
+    SELECT rr.RETAILER_KEY,
+           rr.RETAILER_NAME,
+           rr.revenue,
+           tr.total_revenue AS __share_denominator,
+           CASE WHEN tr.total_revenue = 0 THEN NULL ELSE 100.0 * rr.revenue / tr.total_revenue END AS share_of_total_pct,
+           ROW_NUMBER() OVER (ORDER BY rr.revenue DESC, rr.RETAILER_KEY) AS rank
+    FROM RetailerRevenue rr
+    CROSS JOIN TotalRevenue tr
+)
+SELECT RETAILER_KEY,
+       RETAILER_NAME,
+       revenue,
+       __share_denominator,
+       share_of_total_pct,
+       rank
+FROM Ranked
+WHERE rank <= 5
+ORDER BY rank;
+Summary: The total revenue for Canadian retailers is **287,574,015.42**.  
+The top 5 retailers together generate **136,499,220.81**, which is **47.47 %** of that total.  
+**VIP Department Stores** leads with **50,862,063.60** in revenue, representing **17.69 %** of Canadian retailer revenue.  
+The complete top‑5 ranking is shown in the table below.
+Top 5 retailers by share of revenue in Canada 5 ['RETAILER_KEY', 'RETAILER_NAME', 'revenue', '__share_denominator', 'share_of_total_pct', 'rank']
+Q2 run 2 (42.40s) REVIEW - Table 1: title changed | Table 1: columns changed
+
+Q2 run 3
+LLM calls: 2
+SQL: WITH total AS (
+    SELECT SUM(F.SALES_QUANTITY * F.UNIT_SALE_PRICE) AS total_revenue
+    FROM dbo.FCT_SALES F
+    JOIN dbo.DM_RETAILER R ON F.RETAILER_KEY = R.RETAILER_KEY
+    JOIN dbo.DM_COUNTRY C ON R.RETAILER_COUNTRY_CODE = C.COUNTRY_CODE
+    WHERE C.COUNTRY = 'Canada'
+),
+rev AS (
+    SELECT R.RETAILER_KEY,
+           R.RETAILER_NAME,
+           SUM(F.SALES_QUANTITY * F.UNIT_SALE_PRICE) AS revenue,
+           total.total_revenue
+    FROM dbo.FCT_SALES F
+    JOIN dbo.DM_RETAILER R ON F.RETAILER_KEY = R.RETAILER_KEY
+    JOIN dbo.DM_COUNTRY C ON R.RETAILER_COUNTRY_CODE = C.COUNTRY_CODE
+    CROSS JOIN total
+    WHERE C.COUNTRY = 'Canada'
+    GROUP BY R.RETAILER_KEY, R.RETAILER_NAME, total.total_revenue
+),
+ranked AS (
+    SELECT *,
+           CASE WHEN total_revenue = 0 THEN NULL
+                ELSE 100.0 * revenue / total_revenue END AS share_of_total_pct,
+           total_revenue AS __share_denominator,
+           ROW_NUMBER() OVER (ORDER BY CASE WHEN total_revenue = 0 THEN 0 ELSE revenue END DESC, RETAILER_KEY) AS rank
+    FROM rev
+)
+SELECT rank,
+       RETAILER_KEY,
+       RETAILER_NAME,
+       revenue,
+       share_of_total_pct,
+       __share_denominator
+FROM ranked
+WHERE rank <= 5
+ORDER BY rank;
+Summary: The total revenue for Canadian retailers is **287,574,015.42**.  
+The top five retailers together generate **136,499,220.81**, which is **47.47%** of that total.  
+The leading retailer is **VIP Department Stores**, accounting for **17.69%** of revenue (**50,862,063.60**).  
+The complete top‑5 ranking is shown in the table below.
+Top 5 retailers by share of total revenue in Canada 5 ['rank', 'RETAILER_KEY', 'RETAILER_NAME', 'revenue', 'share_of_total_pct', '__share_denominator']
+Q2 run 3 (29.29s) REVIEW - Table 1: title changed | Table 1: columns changed
+
+Q3 — For every retailer, calculate its percentage contribution to total revenue, then identify the top 5 contributors.
+
+Q3 run 1
+LLM calls: 3
+SQL: WITH total_rev AS (
+    SELECT SUM(SALES_QUANTITY * UNIT_SALE_PRICE) AS total_revenue
+    FROM dbo.FCT_SALES
+), retailer_rev AS (
+    SELECT
+        r.RETAILER_KEY,
+        r.RETAILER_NAME,
+        SUM(s.SALES_QUANTITY * s.UNIT_SALE_PRICE) AS revenue,
+        100.0 * SUM(s.SALES_QUANTITY * s.UNIT_SALE_PRICE) / NULLIF(t.total_revenue, 0) AS share_of_total_pct,
+        t.total_revenue AS __share_denominator
+    FROM dbo.FCT_SALES s
+    JOIN dbo.DM_RETAILER r ON s.RETAILER_KEY = r.RETAILER_KEY
+    CROSS JOIN total_rev t
+    GROUP BY r.RETAILER_KEY, r.RETAILER_NAME, t.total_revenue
+)
+SELECT * FROM retailer_rev;
+Summary: The total revenue across all 542 retailers is 4,691,478,696.50.  
+The five retailers with the highest share of total revenue together account for 287,195,988.39 in revenue.  
+The leading contributor is **Grand choix**, with 72,704,918.07 revenue, representing 1.55 % of the overall total.  
+The complete top‑5 ranking is shown in the table below.
+Retailer revenue and share of total revenue 542 ['RETAILER_KEY', 'RETAILER_NAME', 'revenue', 'share_of_total_pct', '__share_denominator']
+Top 5 retailers by share of total revenue 5 ['rank', 'RETAILER_KEY', 'RETAILER_NAME', 'revenue', 'share_of_total_pct', '__share_denominator']
+Comparison baseline
+Q3 run 1 (37.79s) REVIEW - Check missing summary fact 6.12%
+
+Q3 run 2
+LLM calls: 3
+SQL: WITH retailer_rev AS (
+    SELECT r.RETAILER_KEY,
+           r.RETAILER_NAME,
+           SUM(s.SALES_QUANTITY * s.UNIT_SALE_PRICE) AS revenue
+    FROM dbo.FCT_SALES s
+    JOIN dbo.DM_RETAILER r ON s.RETAILER_KEY = r.RETAILER_KEY
+    GROUP BY r.RETAILER_KEY, r.RETAILER_NAME
+)
+SELECT
+    rr.RETAILER_KEY,
+    rr.RETAILER_NAME,
+    rr.revenue,
+    100.0 * rr.revenue / NULLIF(SUM(rr.revenue) OVER (), 0) AS share_of_total_pct,
+    SUM(rr.revenue) OVER () AS __share_denominator,
+    ROW_NUMBER() OVER (ORDER BY rr.revenue DESC, rr.RETAILER_KEY) AS rank
+FROM retailer_rev rr
+ORDER BY rr.revenue DESC;
+Summary: The total revenue across all 542 retailers is 4,691,478,696.50.  
+The top five retailers together generate 287,195,988.39, which is 6.12 % of total revenue.  
+The leading contributor is **Grand choix**, with a 1.55 % share (revenue 72,704,918.07).  
+The complete ranking table is shown below.
+Retailer revenue and share of total revenue 542 ['RETAILER_KEY', 'RETAILER_NAME', 'revenue', 'share_of_total_pct', '__share_denominator', 'rank']
+Top 5 retailers by share of total revenue 5 ['RETAILER_KEY', 'RETAILER_NAME', 'revenue', 'share_of_total_pct', '__share_denominator', 'rank']
+Q3 run 2 (73.52s) REVIEW - Table 1: columns changed | Table 1: different fields; review values manually | Table 2: columns changed
+
+Q3 run 3
+LLM calls: 3
+SQL: WITH RetailerRevenue AS (
+    SELECT r.RETAILER_KEY,
+           r.RETAILER_NAME,
+           SUM(f.SALES_QUANTITY * f.UNIT_SALE_PRICE) AS revenue
+    FROM dbo.FCT_SALES f
+    JOIN dbo.DM_RETAILER r ON f.RETAILER_KEY = r.RETAILER_KEY
+    GROUP BY r.RETAILER_KEY, r.RETAILER_NAME
+),
+TotalRevenue AS (
+    SELECT SUM(revenue) AS total_rev FROM RetailerRevenue
+)
+SELECT
+    rr.RETAILER_KEY,
+    rr.RETAILER_NAME,
+    rr.revenue,
+    CASE WHEN tr.total_rev = 0 THEN NULL
+         ELSE 100.0 * rr.revenue / tr.total_rev END AS share_of_total_pct,
+    tr.total_rev AS __share_denominator
+FROM RetailerRevenue rr
+CROSS JOIN TotalRevenue tr
+ORDER BY rr.revenue DESC;
+Summary: The total revenue across all 542 retailers is **4,691,478,696.50**.  
+The top five retailers together account for **287,195,988.39**, representing **6.12 %** of that total.  
+The leading contributor is **Grand choix**, with a **1.55 %** share of revenue (72,704,918.07).  
+The complete top‑5 ranking is shown in the table below.
+Retailer revenue and share of total revenue 542 ['RETAILER_KEY', 'RETAILER_NAME', 'revenue', 'share_of_total_pct', '__share_denominator']
+Top 5 retailers by share of total revenue 5 ['RETAILER_KEY', 'RETAILER_NAME', 'revenue', 'share_of_total_pct', '__share_denominator', 'rank']
+Q3 run 3 (87.87s) REVIEW - Table 1: row order changed | Table 2: columns changed
+
+Q4 — Show total sales quantity by country and tell me which rank Canada has.
+
+Q4 run 1
+LLM calls: 2
+SQL: WITH CountryQty AS (
+    SELECT c.COUNTRY AS Country,
+           c.COUNTRY_KEY,
+           SUM(s.SALES_QUANTITY) AS total_quantity
+    FROM dbo.FCT_SALES s
+    JOIN dbo.DM_RETAILER_SITE rs ON s.RETAILER_SITE_KEY = rs.RETAILER_SITE_KEY
+    JOIN dbo.DM_COUNTRY c ON rs.RETAILER_SITE_COUNTRY_CODE = c.COUNTRY_CODE
+    GROUP BY c.COUNTRY, c.COUNTRY_KEY
+)
+SELECT ROW_NUMBER() OVER (ORDER BY total_quantity DESC, COUNTRY_KEY) AS rank,
+       COUNTRY_KEY,
+       Country,
+       total_quantity
+FROM CountryQty
+ORDER BY rank;
+Summary: Canada ranks **4th** with a total sales quantity of **5,722,733 units**. The complete country ranking by total sales quantity is shown in the table below.
+Country ranking by total sales quantity 21 ['rank', 'COUNTRY_KEY', 'Country', 'total_quantity']
+Comparison baseline
+Q4 run 1 (39.50s) PASS
+
+Q4 run 2
+LLM calls: 2
+SQL: WITH CountryQty AS (
+    SELECT c.COUNTRY_KEY,
+           c.COUNTRY,
+           SUM(s.SALES_QUANTITY) AS total_quantity
+    FROM dbo.FCT_SALES s
+    JOIN dbo.DM_RETAILER_SITE rs ON s.RETAILER_SITE_KEY = rs.RETAILER_SITE_KEY
+    JOIN dbo.DM_COUNTRY c ON rs.RETAILER_SITE_COUNTRY_CODE = c.COUNTRY_CODE
+    GROUP BY c.COUNTRY_KEY, c.COUNTRY
+)
+SELECT COUNTRY_KEY,
+       COUNTRY,
+       total_quantity,
+       ROW_NUMBER() OVER (ORDER BY total_quantity DESC, COUNTRY_KEY) AS rank
+FROM CountryQty
+ORDER BY rank;
+Summary: Canada ranks **4th** in total sales quantity, with **5,722,733 units**. The complete country ranking is shown in the table below.
+Total sales quantity by country with rank 21 ['COUNTRY_KEY', 'COUNTRY', 'total_quantity', 'rank']
+Q4 run 2 (43.42s) REVIEW - Table 1: title changed | Table 1: columns changed
+
+Q4 run 3
+LLM calls: 2
+SQL: WITH CountryQty AS (
+    SELECT c.COUNTRY_KEY,
+           c.COUNTRY,
+           SUM(s.SALES_QUANTITY) AS total_quantity
+    FROM dbo.FCT_SALES s
+    JOIN dbo.DM_RETAILER_SITE rs ON s.RETAILER_SITE_KEY = rs.RETAILER_SITE_KEY
+    JOIN dbo.DM_COUNTRY c ON rs.RETAILER_SITE_COUNTRY_CODE = c.COUNTRY_CODE
+    GROUP BY c.COUNTRY_KEY, c.COUNTRY
+)
+SELECT COUNTRY_KEY,
+       COUNTRY,
+       total_quantity,
+       ROW_NUMBER() OVER (ORDER BY total_quantity DESC, COUNTRY_KEY) AS rank
+FROM CountryQty
+ORDER BY rank;
+Summary: Canada ranks **4th** with a total sales quantity of **5,722,733 units**.  
+
+The complete total‑sales‑quantity‑by‑country ranking is shown in the table below.
+Total sales quantity by country with rank 21 ['COUNTRY_KEY', 'COUNTRY', 'total_quantity', 'rank']
+Q4 run 3 (58.67s) REVIEW - Table 1: title changed | Table 1: columns changed
+7 of 12 runs need review.
+Q2 run 2: REVIEW - Table 1: title changed | Table 1: columns changed
+Q2 run 3: REVIEW - Table 1: title changed | Table 1: columns changed
+Q3 run 1: REVIEW - Check missing summary fact 6.12%
+Q3 run 2: REVIEW - Table 1: columns changed | Table 1: different fields; review values manually | Table 2: columns changed
+Q3 run 3: REVIEW - Table 1: row order changed | Table 2: columns changed
+Q4 run 2: REVIEW - Table 1: title changed | Table 1: columns changed
+Q4 run 3: REVIEW - Table 1: title changed | Table 1: columns changed

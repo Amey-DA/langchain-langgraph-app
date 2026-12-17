@@ -1,0 +1,364 @@
+{% for message in messages %}
+
+  {% if message.role == "user" %}
+
+  {# Display the question exactly as the user entered it. #}
+  <div class="user-turn">
+    <p class="question-bubble">{{ message.content }}</p>
+  </div>
+
+  {% else %}
+
+  <article class="answer">
+    <span class="answer-mark" aria-hidden="true">✦</span>
+
+    <div class="answer-body">
+    {# Display the workflow dropdown when tracking data is available. #}
+    {% if message.trace %}
+
+    <details class="workflow-trace">
+
+      <!-- Assistant name, timestamp and dropdown arrow. -->
+      <summary class="workflow-toggle">
+
+        <h2 class="answer-title">
+          Data Assistant
+          <small>{{ message.timestamp }}</small>
+        </h2>
+
+        <span class="workflow-arrow" aria-hidden="true"></span>
+
+        <span class="sr-only">View workflow execution</span>
+
+      </summary>
+
+      <!-- Workflow execution history for this answer. -->
+      <div class="workflow-panel">
+
+        <div class="workflow-header">
+          <strong>Workflow execution</strong>
+
+          <span class="workflow-step-count">
+            {{ message.trace.steps|length }} steps
+          </span>
+        </div>
+
+        <!-- Show the nodes in the actual execution order. -->
+        <ol class="workflow-timeline">
+
+          {% for step in message.trace.steps %}
+
+          <li class="workflow-step">
+
+            <!-- Status indicator for each step. -->
+            <span
+              class="workflow-dot {{ step.status|lower }}"
+              aria-hidden="true">
+            </span>
+
+            <div class="workflow-step-content">
+
+              <!-- Node name, status and execution time. -->
+              <div class="workflow-step-heading">
+
+                <span class="workflow-node-name">
+                  {% if step.name == "Router" %}
+                    Conditional Router
+                  {% else %}
+                    {{ step.name }} Node
+                  {% endif %}
+                </span>
+
+                <span class="workflow-status {{ step.status|lower }}">
+                  {{ step.status }}
+                </span>
+
+                <!-- Execution time and expandable code arrow. -->
+                <div class="workflow-time-actions">
+
+                  <span class="workflow-time">
+                    {% if step.ms >= 1000 %}
+                      {{ "%.2f"|format(step.ms / 1000) }} s
+                    {% else %}
+                      {{ step.ms }} ms
+                    {% endif %}
+                  </span>
+
+                  {# Display an arrow only when executed code is available. #}
+                  {% if step.code %}
+
+                    <button type="button"
+                            class="workflow-code-toggle"
+                            data-step-toggle
+                            aria-expanded="false"
+                            aria-label="Toggle {{ step.name }} code"
+                            title="View {{ step.name }} code">
+
+                      <svg xmlns="http://www.w3.org/2000/svg"
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true">
+
+                        <polyline points="9 18 15 12 9 6"></polyline>
+
+                      </svg>
+
+                    </button>
+
+                  {% endif %}
+
+                </div>
+              </div>
+
+                {# Expandable section containing successfully executed code. #}
+                {% if step.code %}
+
+                  <div class="workflow-code-panel"
+                      data-step-code
+                      hidden>
+
+                    <!-- Display the type of code being viewed. -->
+                    <span class="workflow-code-label">
+
+                      {% if step.name == "SQL" %}
+                        SQL Query
+
+                      {% elif step.name == "Analysis" %}
+                        Analysis Code
+
+                      {% else %}
+                        Python Code
+
+                      {% endif %}
+
+                    </span>
+
+                    <!-- Reuse the existing clipboard functionality. -->
+                    <button type="button"
+                            class="workflow-copy-button"
+                            data-copy>
+                      Copy
+                    </button>
+
+                    <!-- Jinja escapes the code so it appears as plain text. -->
+                    <pre><code>{{ step.code }}</code></pre>
+
+                  </div>
+
+                {% endif %}
+
+              <!-- Plain-language explanation of the operation. -->
+              <p class="workflow-description">
+                {{ step.detail }}
+              </p>
+
+              <!-- Show the calls and retries made within this node. -->
+              {% if step.calls > 0 %}
+
+              <span class="workflow-call-count">
+
+                {{ step.calls }}
+                LLM {{ "call" if step.calls == 1 else "calls" }}
+
+                {% if step.calls > 1 %}
+                  · {{ step.calls - 1 }}
+                  {{ "retry" if step.calls == 2 else "retries" }}
+                {% endif %}
+
+              </span>
+
+              {% endif %}
+
+            </div>
+
+          </li>
+
+          {% endfor %}
+
+        </ol>
+
+        <!-- Overall execution statistics. -->
+        <div class="workflow-footer">
+
+          <span>
+            Total time
+            <strong>
+              {{ "%.2f"|format(message.trace.ms / 1000) }} s
+            </strong>
+          </span>
+
+          <span>
+            LLM calls
+            <strong>{{ message.trace.calls }}</strong>
+          </span>
+
+        </div>
+
+      </div>
+
+    </details>
+
+    {% else %}
+
+    {# Display the normal heading for messages without execution history. #}
+
+    <h2 class="answer-title">
+      Data Assistant
+      <small>{{ message.timestamp }}</small>
+    </h2>
+
+    {% endif %}
+
+      {% if message.request_mode %}
+      <p class="metadata">
+        {{ message.request_mode|replace('_', ' ')|capitalize }}
+        {% if message.analysis_required %} · Analysis requested{% endif %}
+      </p>
+      {% endif %}
+
+      {# 1. Natural-language answer. Jinja outputs text here.
+         The Markdown script at the bottom formats it for display. #}
+      <div class="assistant-response answer-copy">{{ message.content or "No response was generated." }}</div>
+
+      {% if message.error %}
+      <p class="error" role="alert">{{ message.error }}</p>
+      {% endif %}
+
+      <div class="inspector">
+
+        {# 2. Final result tables. Each table has its own ID and page
+           controls, so two tables can be browsed independently. #}
+        {% for table in message.tables %}
+        <section class="result-details result-section"
+              aria-labelledby="result-title-{{ table.id }}"
+              data-result-table
+              data-page-url="{{ url_for('result_page', table_id=table.id) }}"
+              data-page-count="{{ table.page_count }}">
+
+        <header class="result-section-header">
+          <h3 id="result-title-{{ table.id }}" class="result-section-title">
+            {{ table.title }}
+          </h3>
+
+          <span class="result-section-count">
+            {{ "{:,}".format(table.row_count) }}
+            {{ 'row' if table.row_count == 1 else 'rows' }}
+          </span>
+        </header>
+
+          {% if table.row_count > 0 %}
+
+            {# Result toolbar containing the row count and CSV download icon. #}
+            <div class="result-toolbar">
+
+              {# Display the current range of records.
+                JavaScript updates this range during pagination. #}
+              <p class="result-note" aria-live="polite">
+                Showing rows
+                <span data-range>{{ table.first_page.first_row }}–{{ table.first_page.last_row }}</span>
+                of {{ "{:,}".format(table.row_count) }}.
+
+                {# Show the browsing limit message only for large datasets. #}
+                {% if table.row_count > table.browse_count %}
+                  You can browse the first
+                  {{ "{:,}".format(table.browse_count) }} rows.
+                {% endif %}
+              </p>
+
+              {# Download the complete result table as a CSV file. #}
+              {% if table.can_export %}
+                <a class="result-csv"
+                  href="{{ url_for('result_csv', table_id=table.id) }}"
+                  title="Download CSV"
+                  aria-label="Download {{ table.title }} as CSV"
+                  download>
+
+                  {# Download icon using an inline SVG. #}
+                  <svg xmlns="http://www.w3.org/2000/svg"
+                      width="18"
+                      height="18"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true">
+
+                    <path d="M12 3v12"></path>
+                    <path d="m7 10 5 5 5-5"></path>
+                    <path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"></path>
+
+                  </svg>
+                </a>
+              {% endif %}
+
+            </div>
+
+            {# Flask includes the first 20 rows in the HTML.
+               Additional pages load when the user clicks Next or Previous. #}
+            <div class="table-scroll" tabindex="0" aria-label="{{ table.title }}">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    {% for column in table.columns %}
+                    <th scope="col">{{ column }}</th>
+                    {% endfor %}
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {% for row in table.first_page.rows %}
+                  <tr>
+                    {% for value in row %}
+                    <td>{{ value }}</td>
+                    {% endfor %}
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+
+            {# Show the pager only when the result spans multiple pages. #}
+            {% if table.page_count > 1 %}
+            <nav class="result-pagination" aria-label="{{ table.title }} pages">
+
+              <span class="result-page-label">
+                Page <strong data-page-number>1</strong> of {{ "{:,}".format(table.page_count) }}
+              </span>
+
+              <button type="button" class="result-page-button" data-prev disabled>
+                <span aria-hidden="true">‹</span>
+                Previous
+              </button>
+
+              <button type="button" class="result-page-button" data-next>
+                Next
+                <span aria-hidden="true">›</span>
+              </button>
+
+            </nav>
+
+            {# Display a message here if Flask cannot load the requested page. #}
+            <p class="error" data-page-error role="alert" hidden></p>
+            {% endif %}
+
+          {% else %}
+            <p class="result-note">No matching rows.</p>
+          {% endif %}
+
+          </section>
+        {% endfor %}
+
+      </div>
+    </div>
+  </article>
+
+  {% endif %}
+{% endfor %}

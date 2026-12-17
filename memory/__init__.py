@@ -1,0 +1,1 @@
+"""Manage conversational memory for the GoSales application."""
